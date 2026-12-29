@@ -4,11 +4,11 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 import httpx
 from quote_parser import parse_excel
-from market import configured, search
+from market import configured, search, make_query, estimate
 from io import BytesIO
 import re
 
-app = FastAPI(title="Alps HVAC Quote Analyzer", version="0.2.0")
+app = FastAPI(title="Alps HVAC Quote Analyzer", version="0.3.0")
 app.add_middleware(
     CORSMiddleware, allow_origins=["*"], allow_credentials=False,
     allow_methods=["*"], allow_headers=["*"],
@@ -98,7 +98,7 @@ async def analyze_quote(file: UploadFile = File(...)):
 
 @app.get("/api/market/config")
 def market_config():
-    return {"providers": configured(), "version": "0.2.0"}
+    return {"providers": configured(), "version": "0.3.0"}
 
 class MarketRequest(BaseModel):
     query: str = Field(min_length=2, max_length=150)
@@ -117,3 +117,28 @@ def market_search(request: MarketRequest):
         raise HTTPException(429, "검색 한도 또는 제공자 오류입니다.")
     except (httpx.HTTPError, ValueError, KeyError):
         raise HTTPException(502, "시장가격 검색 제공자 응답을 확인할 수 없습니다.")
+
+class CompareItem(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    model: str = Field(default="", max_length=60)
+    spec: str = Field(default="", max_length=100)
+    unit: str = Field(default="", max_length=15)
+    category: str = Field(max_length=10)
+    brand: str = Field(default="", max_length=15)
+
+@app.post("/api/market/compare")
+def compare_market(item: CompareItem):
+    data = item.model_dump()
+    if data["category"] not in ("제품", "자재", "시공"):
+        raise HTTPException(400, "지원하지 않는 품목 분류입니다.")
+    providers = configured()
+    if not providers:
+        raise HTTPException(503, "시장가격 검색을 위한 서버 설정이 필요합니다.")
+    query = make_query(data)
+    try:
+        payload = search(query, providers[0])
+        return estimate(data, payload)
+    except RuntimeError:
+        raise HTTPException(429, "오늘 또는 이번 달 조회 한도에 도달했습니다.")
+    except (httpx.HTTPError, ValueError, KeyError):
+        raise HTTPException(502, "시장가격을 가져오지 못했습니다. 잠시 후 다시 시도하세요.")

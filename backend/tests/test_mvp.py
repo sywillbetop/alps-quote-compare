@@ -46,3 +46,33 @@ class MVPTest(unittest.TestCase):
             self.assertEqual(r.status_code,200)
             self.assertEqual(len(r.json()["results"]),1)
             self.assertEqual(r.json()["results"][0]["prices"],[50000])
+
+class AutomaticCompareTest(unittest.TestCase):
+    def setUp(self):
+        self.item={"name":"천정형냉난방(컨버터블)","spec":"23평","model":"","unit":"대","category":"제품","brand":"LG"}
+    def test_reject_unrelated_installation_table(self):
+        from market import estimate
+        d=estimate(self.item,{"results":[{"title":"스탠드 냉난방기 설치","url":"https://example.com","snippet":"23평 | 기본설치비 350,000원 | 추가배관비 25,000원"}]})
+        self.assertEqual(d["status"],"insufficient")
+        self.assertIsNone(d["reference"])
+    def test_accept_same_product_reference(self):
+        from market import estimate
+        def rec(domain,price):
+            return {"title":"LG 천장형 컨버터블 냉난방 23평 판매","url":"https://"+domain+"/product","snippet":f"제품 판매가 {price:,}원"}
+        d=estimate(self.item,{"results":[rec("example.com",1500000),rec("example.org",1700000)]})
+        self.assertEqual(d["reference"],1600000)
+        self.assertEqual(d["count"],2)
+    def test_reject_different_size(self):
+        from market import estimate
+        d=estimate(self.item,{"results":[{"title":"LG 천장형 컨버터블 냉난방 30평 판매","url":"https://example.com","snippet":"판매가 1,500,000원"}]})
+        self.assertIsNone(d["reference"])
+    def test_manwon(self):
+        from market import extract_krw
+        self.assertEqual(extract_krw("판매가 168만원"),[1680000])
+    def test_compare_api(self):
+        from main import app
+        with patch.dict(os.environ,{"TAVILY_API_KEY":"test-only"}), patch("market.httpx.post") as req:
+            req.return_value.json.return_value={"results":[{"title":"LG 천장형 컨버터블 냉난방 23평 판매","url":"https://example.com","content":"판매가 1,600,000원"}]}
+            response=TestClient(app).post("/api/market/compare",json=self.item)
+            self.assertEqual(response.status_code,200)
+            self.assertEqual(response.json()["reference"],1600000)
