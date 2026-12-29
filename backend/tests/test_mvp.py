@@ -129,3 +129,11 @@ class ProcurementTest(unittest.TestCase):
             r=TestClient(app).post("/api/market/compare",json=self.item).json()
             self.assertEqual(req.call_count,2)
             self.assertEqual(r["reference"],650000)
+
+    def test_shopping_exact_model_and_accessory_rejection(self):
+        from market import estimate
+        base={"url":"https://example.com/product","snippet":"판매가 650,000원"}
+        exact=estimate(self.item,{"results":[dict(base,title="삼성 AM130BN4DBH1 무풍 4way 시스템 에어컨")]})
+        self.assertEqual(exact["reference"],650000)
+        accessory=estimate(self.item,{"results":[dict(base,title="AM130BN4DBH1 실내기 호환 리모컨")]})
+        self.assertIsNone(accessory["reference"])
