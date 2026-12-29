@@ -1,10 +1,14 @@
 from fastapi import FastAPI, UploadFile, File, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pathlib import Path
+from pydantic import BaseModel, Field
+import httpx
+from quote_parser import parse_excel
+from market import configured, search
 from io import BytesIO
 import re
 
-app = FastAPI(title="Alps HVAC Quote Analyzer", version="0.1.1")
+app = FastAPI(title="Alps HVAC Quote Analyzer", version="0.2.0")
 app.add_middleware(
     CORSMiddleware, allow_origins=["*"], allow_credentials=False,
     allow_methods=["*"], allow_headers=["*"],
@@ -72,14 +76,15 @@ async def analyze_quote(file: UploadFile = File(...)):
     suffix = Path(filename).suffix.lower()
     if suffix not in ALLOWED:
         raise HTTPException(400, "지원 파일은 xls, xlsx, docx, pdf입니다. 구형 doc 파일은 docx 또는 PDF로 저장해 주세요.")
-    data = await file.read()
+    data = await file.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
         raise HTTPException(413, "파일은 20MB 이하로 올려주세요.")
     if not data:
         raise HTTPException(400, "빈 파일입니다.")
     try:
-        if suffix == ".xlsx": text = read_xlsx(data)
-        elif suffix == ".xls": text = read_xls(data)
+        if suffix in {".xlsx", ".xls"}:
+            parsed = parse_excel(data, suffix)
+            return {"filename": filename, "file_type": suffix, **parsed, "needs_review": True, "notice": "자동 분석 결과입니다. 원본 및 시장가격 조건을 확인하세요."}
         elif suffix == ".docx": text = read_docx(data)
         else: text = read_pdf(data)
     except Exception as exc:
@@ -89,3 +94,26 @@ async def analyze_quote(file: UploadFile = File(...)):
         "amount_candidates": extract_amounts(text), "needs_review": True,
         "notice": "자동 추출 결과입니다. 원본 견적서와 금액·단위를 꼭 대조해 주세요. 이미지로만 된 PDF는 아직 글자 인식을 지원하지 않습니다."
     }
+
+
+@app.get("/api/market/config")
+def market_config():
+    return {"providers": configured(), "version": "0.2.0"}
+
+class MarketRequest(BaseModel):
+    query: str = Field(min_length=2, max_length=150)
+    provider: str = Field(default="tavily", max_length=20)
+
+@app.post("/api/market/search")
+def market_search(request: MarketRequest):
+    if request.provider not in configured():
+        raise HTTPException(503, "검색 API 키가 아직 서버에 설정되지 않았습니다.")
+    query = " ".join(request.query.split())
+    if len(query) < 2:
+        raise HTTPException(400, "검색어를 입력하세요.")
+    try:
+        return search(query, request.provider)
+    except RuntimeError:
+        raise HTTPException(429, "검색 한도 또는 제공자 오류입니다.")
+    except (httpx.HTTPError, ValueError, KeyError):
+        raise HTTPException(502, "시장가격 검색 제공자 응답을 확인할 수 없습니다.")

@@ -1,0 +1,153 @@
+"""Cell-aware parsers for the two observed HVAC quote layouts."""
+from io import BytesIO
+from pathlib import Path
+import re
+import math
+
+def txt(v):
+    return "" if v is None else str(v).strip()
+
+def compact(v):
+    return re.sub(r"\s+", "", txt(v))
+
+def money(v):
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return round(v) if math.isfinite(v) and v >= 0 else None
+    m = re.fullmatch(r"[₩\\]?\s*([\d,]+)(?:원)?", txt(v))
+    return int(m[1].replace(",", "")) if m else None
+
+def quantity(v, unit):
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)\s*([^\d\s]*)", txt(v))
+    if not m:
+        return None, txt(unit)
+    q = float(m[1])
+    return int(q) if q.is_integer() else q, m[2] or txt(unit)
+
+def sheets(data, suffix):
+    if suffix == ".xlsx":
+        from openpyxl import load_workbook
+        with BytesIO(data) as buf:
+            wb = load_workbook(buf, data_only=True, read_only=True)
+            try:
+                for ws in wb.worksheets:
+                    if ws.sheet_state == "visible":
+                        yield ws.title, list(ws.values)
+            finally:
+                wb.close()
+    else:
+        import xlrd
+        wb = xlrd.open_workbook(file_contents=data)
+        for ws in wb.sheets():
+            if ws.visibility == 0:
+                yield ws.name, [ws.row_values(i) for i in range(ws.nrows)]
+
+def classify(name, spec, note):
+    s = compact(name + " " + spec + " " + note)
+    if re.search(r"공사|공임|철거|재설치|이전시설|충전|시공|덕트시설|임대|대여|타공|시설$", s):
+        return "시공"
+    if re.search(r"실외기|실내기|냉난방|냉방전용|전열교환기|중앙제어기", name) and not re.search(r"받침|호스|가이드", name):
+        return "제품"
+    return "자재"
+
+def parse_excel(data, suffix):
+    visible = list(sheets(data, suffix))
+    raw = "\n".join("[시트: "+name+"]\n"+"\n".join(" | ".join(txt(v) for v in row if txt(v)) for row in rows if any(txt(v) for v in row)) for name, rows in visible)
+    final = before = None
+    vat = "unknown"
+    warnings = []
+    items = []
+    recognized = False
+    model_pattern = re.compile(r"\b[A-Z]{1,5}[0-9][A-Z0-9-]{5,}\b", re.I)
+    for name, rows in visible:
+        def cell(row, col):
+            return row[col] if col < len(row) else None
+        # Header totals and VAT: numeric value or a labelled text amount.
+        for row in rows:
+            a = compact(cell(row, 0))
+            if a.startswith("합계금액") or a == "합계:":
+                b = cell(row, 1)
+                val = money(b)
+                if val is None:
+                    m = re.search(r"\d{1,3}(?:,\d{3})+", txt(b))
+                    val = money(m[0]) if m else None
+                if val is not None:
+                    final = val
+                if "포함" in a or "세포함" in txt(b):
+                    vat = "included"
+                elif "별도" in a:
+                    vat = "excluded"
+            if any("부가세별도" in compact(v) and ":" not in txt(v) for v in row):
+                vat = "excluded"
+        # Locate real item header, not the summary sheet.
+        for idx, row in enumerate(rows):
+            labels = [compact(v) for v in row]
+            if "품명" not in labels or "규격" not in labels or "수량" not in labels:
+                continue
+            p, s, q = [labels.index(k) for k in ("품명", "규격", "수량")]
+            if "단가" in labels and "금액" in labels:
+                u, a, n, start = labels.index("단가"), labels.index("금액"), labels.index("비고") if "비고" in labels else labels.index("금액")+1, idx+2
+            else:
+                sub = [compact(v) for v in rows[idx+1]] if idx+1<len(rows) else []
+                if "단가" not in sub or "공급가액" not in sub:
+                    continue
+                u, a, n, start = sub.index("단가"), sub.index("공급가액"), labels.index("비고") if "비고" in labels else sub.index("공급가액")+1, idx+2
+            recognized = True
+            previous = ""
+            last = None
+            for ri in range(start, len(rows)):
+                r = rows[ri]
+                product, spec = txt(cell(r,p)), txt(cell(r,s))
+                qty, unit = quantity(cell(r,q), cell(r,q+1))
+                price, amount = money(cell(r,u)), money(cell(r,a))
+                note = txt(cell(r,n))
+                if "단위절삭" in compact(note):
+                    if amount is not None: before = amount
+                    break
+                if "부가세" in compact(product):
+                    if amount is not None: vat = "included"
+                    continue
+                if a > 0 and compact(cell(r,a-1)) in ("합계", "총합계"):
+                    if amount is not None: before = amount
+                    break
+                # Continuation model number on the line below an item.
+                models = model_pattern.findall(product+" "+spec)
+                if last and models and qty is None and amount is None and price is None:
+                    last["model"] = models[0].upper()
+                    continue
+                if not product and not spec and qty is None:
+                    continue
+                if amount is None and price is None and qty is None:
+                    continue
+                if product:
+                    previous=product
+                elif not previous or (not spec and qty is None):
+                    continue
+                product=product or previous
+                if not product: continue
+                details = " ".join(txt(cell(r,j)) for j in range(q+1,u) if txt(cell(r,j)) and txt(cell(r,j)) != unit)
+                model = (models[0].upper() if models else "")
+                # Only infer a unit price when quantity AND amount exist; retain explicit mismatches.
+                origin = "document" if price is not None else None
+                if price is None and amount is not None and qty and qty > 0:
+                    price = round(amount/qty)
+                    origin = "derived"
+                issues = []
+                if price is not None and qty and amount is not None and abs(price*qty-amount)>max(1,qty/2):
+                    issues.append("수량 × 단가와 공급가액 불일치")
+                if amount is None:
+                    issues.append("금액 미기재/재사용")
+                if price is None:
+                    issues.append("단가 확인 필요")
+                item = {"id":len(items)+1,"sheet":name,"row":ri+1,"name":product,"spec":spec,"model":model,"quantity":qty,"unit":unit,"unit_price":price,"price_origin":origin,"amount":amount,"note":" ".join(x for x in [details,note] if x),"category":classify(product,spec,details),"issues":issues}
+                items.append(item);last=item
+            break
+    if not recognized:
+        warnings.append("지원하는 품목 헤더를 찾지 못했습니다. 원문으로 확인하세요.")
+    if final is None:
+        warnings.append("최종 견적 금액을 찾지 못했습니다.")
+    if before is None:
+        warnings.append("절삭 전 합계를 찾지 못했습니다.")
+    candidates=[]
+    for value in [final,before]+[v for i in items for v in (i["unit_price"],i["amount"])]:
+        if value is not None: candidates.append({"raw":str(value),"amount":value})
+    return {"text":raw,"items":items,"amount_candidates":candidates,"summary":{"final_total":final,"before_rounding":before,"vat":vat,"item_sum":sum(i["amount"] or 0 for i in items)},"warnings":warnings}
