@@ -16,6 +16,10 @@ def allowed(provider):
     month = day[:7]
     limit = int(os.getenv("MARKET_DAILY_LIMIT", "60"))
     monthly = int(os.getenv("MARKET_MONTHLY_LIMIT", "500"))
+    if provider == "serpapi":
+        monthly = min(monthly, 200)
+    elif provider == "g2b":
+        monthly = min(monthly, 300)
     with _lock:
         for k in list(_usage):
             if k[1] not in (day, month): del _usage[k]
@@ -56,12 +60,13 @@ def search(query, provider):
         payload=r.json()
         if payload.get("error"): raise RuntimeError("검색 제공자 오류")
         records=[]
-        for x in payload.get("shopping_results",[])[:10]:
+        for x in payload.get("shopping_results",[])[:20]:
             url=x.get("link") or x.get("product_link")
-            if not url_ok(url): continue
+            if not url_ok(url) or x.get("second_hand_condition") or x.get("installment"): continue
             price_text=str(x.get("price",""))
             prices=extract_krw(price_text)
-            records.append({"title":str(x.get("title","")),"url":url,"snippet":" · ".join(str(x.get(k,"")) for k in ("source","price","delivery") if x.get(k)),"prices":prices,"source":"Google Shopping"})
+            if not prices: continue
+            records.append({"title":str(x.get("title","")),"url":url,"snippet":" · ".join([str(x.get("source","")), "판매가 "+price_text, str(x.get("delivery",""))]),"prices":prices,"source":"Google Shopping","merchant":str(x.get("source",""))})
     else:
         raise ValueError("지원하지 않는 검색 제공자")
     result={"query":query,"provider":provider,"searched_at":datetime.now(timezone.utc).isoformat(),"results":records,"notice":"검색 결과의 가격은 후보입니다. 동일 모델, 수량 단위, 세금, 설치·배송 조건을 확인한 뒤 비교하세요."}
@@ -121,10 +126,10 @@ def compare_record(item, record):
     nt=normalized(full)
     if not full.strip() or not url_ok(record.get("url")): return None
     # Brand and exact model, where present, must match; otherwise do not assume equivalence.
-    if brand and brand not in nt: return None
-    if model and model not in nt: return None
+    if brand and brand not in nt and not model: return None
+    if model and not any(normalized(token)==model for token in re.findall(r"[A-Za-z0-9][A-Za-z0-9-]{4,}",full)): return None
     sizes=_SIZE.findall(item["name"]+" "+item.get("spec",""))
-    if any(normalized(n+u) not in nt for n,u in sizes): return None
+    if not model and any(normalized(n+u) not in nt for n,u in sizes): return None
     if not model:
         # Require a recognizable specific name rather than generic "air conditioner".
         names=[name]
@@ -136,13 +141,14 @@ def compare_record(item, record):
         if category=="제품" and not sizes: return None
     if category=="제품":
         if any(x in nt for x in ("냉장고","냉동전용고","주방가전")): return None
-        if "컨버터블" in name and "컨버터블" not in nt: return None
+        if not model and "컨버터블" in name and "컨버터블" not in nt: return None
         if "실외기" in name and "실외기" not in nt: return None
         if "실내기" in name and "실내기" not in nt: return None
-        if "냉난방" in name and not ("냉난방" in nt or "냉온풍" in nt or "온풍" in nt): return None
+        if not model and "냉난방" in name and not ("냉난방" in nt or "냉온풍" in nt or "온풍" in nt): return None
         if "스탠드" not in name and "스탠드" in normalized(title): return None
-        if "천장" in name and "천장" not in nt and "컨버터블" not in nt: return None
-        if any(x in nt for x in ("기본설치비","추가배관비","설치비포함","설치포함","중고","렌탈","월렌탈","실내외기세트","실내기실외기세트")): return None
+        if not model and "천장" in name and "천장" not in nt and "컨버터블" not in nt: return None
+        if any(x in nt for x in ("추가배관비","설치비포함","설치포함","중고","렌탈","월렌탈","실내외기세트","실내기실외기세트")): return None
+        if "기본설치비" in nt and "기본설치비별도" not in nt: return None
     # Mixed table / long lists are not reliably attributable to one item.
     # Markdown tables often contain amounts without currency or a different row.
     if "|" in snippet or re.search(r"\d+\s*~\s*\d+",snippet): return None
@@ -173,7 +179,7 @@ def estimate(item, payload):
         candidate=compare_record(item,record)
         if not candidate: continue
         # At most one observation per independent domain.
-        domain=urlparse(candidate["url"]).netloc.lower().removeprefix("www.")
+        domain=(str(record.get("merchant","")).strip().lower() or urlparse(candidate["url"]).netloc.lower().removeprefix("www."))
         if domain in seen: continue
         seen.add(domain);accepted.append(candidate)
     vals=sorted(x["price"] for x in accepted)
