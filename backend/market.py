@@ -127,7 +127,7 @@ def compare_record(item, record):
     if not full.strip() or not url_ok(record.get("url")): return None
     # Brand and exact model, where present, must match; otherwise do not assume equivalence.
     if brand and brand not in nt and not model: return None
-    if model and not any(normalized(token)==model for token in re.findall(r"[A-Za-z0-9][A-Za-z0-9-]{4,}",full)): return None
+    if model and not any(normalized(token)==model for token in re.findall(r"[A-Za-z0-9][A-Za-z0-9-]{4,}",title)): return None
     sizes=_SIZE.findall(item["name"]+" "+item.get("spec",""))
     if not model and any(normalized(n+u) not in nt for n,u in sizes): return None
     if not model:
@@ -140,10 +140,13 @@ def compare_record(item, record):
         if spec and not sizes and len(spec)>=3 and spec not in nt: return None
         if category=="제품" and not sizes: return None
     if category=="제품":
+        if any(x in normalized(title) for x in ("호환","리모컨","필터","부품","수리","커버","패널단품")): return None
         if any(x in nt for x in ("냉장고","냉동전용고","주방가전")): return None
         if not model and "컨버터블" in name and "컨버터블" not in nt: return None
-        if "실외기" in name and "실외기" not in nt: return None
-        if "실내기" in name and "실내기" not in nt: return None
+        if "실내기" in name and "실외기" in normalized(title): return None
+        if "실외기" in name and "실내기" in normalized(title): return None
+        if not model and "실외기" in name and "실외기" not in nt: return None
+        if not model and "실내기" in name and "실내기" not in nt: return None
         if not model and "냉난방" in name and not ("냉난방" in nt or "냉온풍" in nt or "온풍" in nt): return None
         if "스탠드" not in name and "스탠드" in normalized(title): return None
         if not model and "천장" in name and "천장" not in nt and "컨버터블" not in nt: return None
