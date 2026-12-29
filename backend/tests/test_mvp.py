@@ -76,3 +76,17 @@ class AutomaticCompareTest(unittest.TestCase):
             response=TestClient(app).post("/api/market/compare",json=self.item)
             self.assertEqual(response.status_code,200)
             self.assertEqual(response.json()["reference"],1600000)
+
+    def test_benchmark_related_units(self):
+        from market import benchmark
+        d=benchmark(dict(name="PVC 드레인공사",spec="",unit="식",category="시공"))
+        self.assertEqual((d["min"],d["max"],d["basis_unit"],d["same_unit"]),(3000,5000,"m",False))
+
+    def test_real_price_fallback(self):
+        from market import benchmark
+        d=benchmark(self.item)
+        self.assertEqual((d["min"],d["max"],d["basis_unit"]),(1660000,2200000,"대"))
+        self.assertFalse(d["close"])
+        with patch.dict(os.environ,{"TAVILY_API_KEY":"","SERPAPI_API_KEY":""}):
+            r=TestClient(app).post("/api/market/compare",json=self.item)
+            self.assertEqual(r.json()["status"],"benchmark")

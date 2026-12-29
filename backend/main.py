@@ -4,11 +4,11 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 import httpx
 from quote_parser import parse_excel
-from market import configured, search, make_query, estimate
+from market import configured, search, make_query, estimate, benchmark
 from io import BytesIO
 import re
 
-app = FastAPI(title="Alps HVAC Quote Analyzer", version="0.3.0")
+app = FastAPI(title="Alps HVAC Quote Analyzer", version="0.4.0")
 app.add_middleware(
     CORSMiddleware, allow_origins=["*"], allow_credentials=False,
     allow_methods=["*"], allow_headers=["*"],
@@ -98,7 +98,7 @@ async def analyze_quote(file: UploadFile = File(...)):
 
 @app.get("/api/market/config")
 def market_config():
-    return {"providers": configured(), "version": "0.3.0"}
+    return {"providers": configured(), "version": "0.4.0"}
 
 class MarketRequest(BaseModel):
     query: str = Field(min_length=2, max_length=150)
@@ -131,14 +131,22 @@ def compare_market(item: CompareItem):
     data = item.model_dump()
     if data["category"] not in ("제품", "자재", "시공"):
         raise HTTPException(400, "지원하지 않는 품목 분류입니다.")
+    fallback = benchmark(data)
+    if fallback and not fallback["historic"] and data["category"] != "제품":
+        return fallback
     providers = configured()
+    if not providers and fallback:
+        return fallback
     if not providers:
         raise HTTPException(503, "시장가격 검색을 위한 서버 설정이 필요합니다.")
     query = make_query(data)
     try:
         payload = search(query, providers[0])
-        return estimate(data, payload)
+        result = estimate(data, payload)
+        return result if result["status"] == "reference" or not fallback else fallback
     except RuntimeError:
+        if fallback: return fallback
         raise HTTPException(429, "오늘 또는 이번 달 조회 한도에 도달했습니다.")
     except (httpx.HTTPError, ValueError, KeyError):
+        if fallback: return fallback
         raise HTTPException(502, "시장가격을 가져오지 못했습니다. 잠시 후 다시 시도하세요.")
