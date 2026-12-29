@@ -5,10 +5,12 @@ from pydantic import BaseModel, Field
 import httpx
 from quote_parser import parse_excel
 from market import configured, search, make_query, estimate, benchmark
+from procurement import lookup as procurement_lookup
+import os
 from io import BytesIO
 import re
 
-app = FastAPI(title="Alps HVAC Quote Analyzer", version="0.4.0")
+app = FastAPI(title="Alps HVAC Quote Analyzer", version="0.5.0")
 app.add_middleware(
     CORSMiddleware, allow_origins=["*"], allow_credentials=False,
     allow_methods=["*"], allow_headers=["*"],
@@ -98,7 +100,7 @@ async def analyze_quote(file: UploadFile = File(...)):
 
 @app.get("/api/market/config")
 def market_config():
-    return {"providers": configured(), "version": "0.4.0"}
+    return {"providers": configured(), "procurement": bool(os.getenv("G2B_SERVICE_KEY")), "version": "0.5.0"}
 
 class MarketRequest(BaseModel):
     query: str = Field(min_length=2, max_length=150)
@@ -132,21 +134,38 @@ def compare_market(item: CompareItem):
     if data["category"] not in ("제품", "자재", "시공"):
         raise HTTPException(400, "지원하지 않는 품목 분류입니다.")
     fallback = benchmark(data)
-    if fallback and not fallback["historic"] and data["category"] != "제품":
-        return fallback
+    procurement = None
+    procurement_state = "not_configured"
+    if os.getenv("G2B_SERVICE_KEY") and data["category"] == "제품":
+        try:
+            procurement = procurement_lookup(data)
+            procurement_state = "matched" if procurement else "no_match"
+        except (httpx.HTTPError, ValueError, KeyError, RuntimeError):
+            procurement_state = "unavailable"
+    # Shipping/installation contract prices must never enter the retail median.
     providers = configured()
-    if not providers and fallback:
-        return fallback
-    if not providers:
-        raise HTTPException(503, "시장가격 검색을 위한 서버 설정이 필요합니다.")
+    ordered = [p for p in ("serpapi","tavily") if p in providers] if data["category"] != "시공" else [p for p in ("tavily",) if p in providers]
+    result = None
     query = make_query(data)
-    try:
-        payload = search(query, providers[0])
-        result = estimate(data, payload)
-        return result if result["status"] == "reference" or not fallback else fallback
-    except RuntimeError:
-        if fallback: return fallback
-        raise HTTPException(429, "오늘 또는 이번 달 조회 한도에 도달했습니다.")
-    except (httpx.HTTPError, ValueError, KeyError):
-        if fallback: return fallback
-        raise HTTPException(502, "시장가격을 가져오지 못했습니다. 잠시 후 다시 시도하세요.")
+    if fallback and not fallback["historic"] and data["category"] == "시공":
+        result = fallback
+    else:
+        for provider in ordered:
+            try:
+                q = (data["model"]+" 판매 가격") if provider == "serpapi" and data["model"] else query
+                candidate = estimate(data, search(q, provider))
+                if result is None or candidate["status"] == "reference": result = candidate
+                if candidate["status"] == "reference": break
+            except (httpx.HTTPError, ValueError, KeyError, RuntimeError):
+                continue
+        if (not result or result["status"] != "reference") and fallback:
+            result = fallback
+    if not result or result["status"] != "reference" and not fallback:
+        if procurement:
+            result = procurement.copy()
+        elif not result:
+            result = {"status":"insufficient","reference":None,"min":None,"max":None,"count":0,"evidence":[],"leads":[],"query":query,"reason":"가격 근거를 찾지 못했거나 검색 한도에 도달했습니다."}
+    result["procurement_state"] = procurement_state
+    if procurement and result.get("kind") != "procurement":
+        result["procurement"] = procurement
+    return result
