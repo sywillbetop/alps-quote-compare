@@ -4,17 +4,13 @@ from pathlib import Path
 from io import BytesIO
 import re
 
-app = FastAPI(title="Alps HVAC Quote Analyzer", version="0.1.0")
-
+app = FastAPI(title="Alps HVAC Quote Analyzer", version="0.1.1")
 app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    CORSMiddleware, allow_origins=["*"], allow_credentials=False,
+    allow_methods=["*"], allow_headers=["*"],
 )
 
-ALLOWED = {".xlsx", ".xls", ".docx", ".doc", ".pdf"}
+ALLOWED = {".xlsx", ".xls", ".docx", ".pdf"}
 MAX_BYTES = 20 * 1024 * 1024
 
 def read_xlsx(data: bytes) -> str:
@@ -59,7 +55,7 @@ def read_pdf(data: bytes) -> str:
 
 def extract_amounts(text: str):
     found = []
-    pattern = re.compile(r"(?<![\\d])([\\d]{1,3}(?:,[\\d]{3})+|[\\d]{4,})(?![\\d])")
+    pattern = re.compile(r"(?<!\d)(\d{1,3}(?:,\d{3})+|\d{4,})(?!\d)")
     for match in pattern.finditer(text):
         value = int(match.group(1).replace(",", ""))
         if value >= 1000:
@@ -75,33 +71,21 @@ async def analyze_quote(file: UploadFile = File(...)):
     filename = file.filename or "upload"
     suffix = Path(filename).suffix.lower()
     if suffix not in ALLOWED:
-        raise HTTPException(400, "지원하지 않는 파일입니다. xls, xlsx, docx, doc, pdf만 가능합니다.")
+        raise HTTPException(400, "지원 파일은 xls, xlsx, docx, pdf입니다. 구형 doc 파일은 docx 또는 PDF로 저장해 주세요.")
     data = await file.read()
     if len(data) > MAX_BYTES:
         raise HTTPException(413, "파일은 20MB 이하로 올려주세요.")
     if not data:
         raise HTTPException(400, "빈 파일입니다.")
     try:
-        if suffix == ".xlsx":
-            text = read_xlsx(data)
-        elif suffix == ".xls":
-            text = read_xls(data)
-        elif suffix == ".docx":
-            text = read_docx(data)
-        elif suffix == ".pdf":
-            text = read_pdf(data)
-        else:
-            raise HTTPException(415, "옛날 워드 .doc 파일은 .docx 또는 PDF로 저장해 올려주세요.")
-    except HTTPException:
-        raise
+        if suffix == ".xlsx": text = read_xlsx(data)
+        elif suffix == ".xls": text = read_xls(data)
+        elif suffix == ".docx": text = read_docx(data)
+        else: text = read_pdf(data)
     except Exception as exc:
         raise HTTPException(422, f"파일을 읽지 못했습니다: {type(exc).__name__}") from exc
-
     return {
-        "filename": filename,
-        "file_type": suffix,
-        "text": text,
-        "amount_candidates": extract_amounts(text),
-        "needs_review": True,
-        "notice": "자동 추출 결과입니다. 원본 견적서와 금액·단위를 꼭 대조해 주세요. 이미지로만 된 PDF는 글자 인식 기능이 추가로 필요합니다."
+        "filename": filename, "file_type": suffix, "text": text,
+        "amount_candidates": extract_amounts(text), "needs_review": True,
+        "notice": "자동 추출 결과입니다. 원본 견적서와 금액·단위를 꼭 대조해 주세요. 이미지로만 된 PDF는 아직 글자 인식을 지원하지 않습니다."
     }
