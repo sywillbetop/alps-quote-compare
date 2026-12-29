@@ -90,3 +90,50 @@ class AutomaticCompareTest(unittest.TestCase):
         with patch.dict(os.environ,{"TAVILY_API_KEY":"","SERPAPI_API_KEY":""}):
             r=TestClient(app).post("/api/market/compare",json=self.item)
             self.assertEqual(r.json()["status"],"benchmark")
+
+class ProcurementTest(unittest.TestCase):
+    def setUp(self):
+        self.item={"name":"멀티형냉난방실내기","model":"AM130BN4DBH1","spec":"36평형(4웨이)","unit":"대","category":"제품","brand":"삼성"}
+        self.record={"prdctSpecNm":"삼성전자 AM130BN4DBH1, 13.0kW, 4방향", "prdctMakrNm":"삼성전자", "dtilPrdctClsfcNo":"4010178701","cntrctPrceAmt":"735000","prdctUnit":"대","prdctIdntNo":"12345678","cntrctCorpNm":"테스트 공급사","cntrctEndDate":"2099-12-31","prdctDlvryCndtnNm":"현장설치도","vatAplDivNm":"과세"}
+    def test_structured_contract_price_conditions(self):
+        from procurement import estimate_procurement
+        d=estimate_procurement(self.item,[self.record,dict(self.record,prdctSpecNm="AM130BN4DBH10",prdctIdntNo="12345679"),dict(self.record,cntrctEndDate="2020-01-01",prdctIdntNo="12345680"),dict(self.record,prdctUnit="식",prdctIdntNo="12345681")])
+        self.assertEqual(d["reference"],735000)
+        self.assertEqual(d["kind"],"procurement")
+        self.assertEqual(d["count"],1)
+        self.assertIn("현장설치도",d["evidence"][0]["excerpt"])
+    def test_no_model_requires_explicit_matching_dimensions(self):
+        from procurement import estimate_procurement
+        item=dict(self.item,model="")
+        self.assertIsNone(estimate_procurement(item,[self.record]))
+        d=estimate_procurement(item,[dict(self.record,prdctSpecNm="삼성 36평 4방향")])
+        self.assertFalse(d["close"])
+    def test_procurement_payload(self):
+        from procurement import rows_from_payload
+        r,total=rows_from_payload({"response":{"header":{"resultCode":"00"},"body":{"totalCount":1,"items":{"item":self.record}}}})
+        self.assertEqual(total,1)
+        self.assertEqual(r[0]["cntrctPrceAmt"],"735000")
+    def test_source_separation_and_priority(self):
+        from market import estimate
+        from procurement import estimate_procurement
+        p=estimate_procurement(self.item,[self.record])
+        record={"title":"삼성 AM130BN4DBH1 냉난방 실내기","url":"https://example.com/product","snippet":"판매가 650,000원","merchant":"판매처"}
+        with patch.dict(os.environ,{"G2B_SERVICE_KEY":"test","SERPAPI_API_KEY":"test","TAVILY_API_KEY":"test"}), patch("main.procurement_lookup",return_value=p), patch("main.search",return_value={"results":[record]}) as req:
+            r=TestClient(app).post("/api/market/compare",json=self.item).json()
+            self.assertEqual(req.call_args.args[1],"serpapi")
+            self.assertEqual(r["reference"],650000)
+            self.assertEqual(r["procurement"]["reference"],735000)
+    def test_serpapi_fallback(self):
+        record={"title":"삼성 AM130BN4DBH1 냉난방 실내기","url":"https://example.com/product","snippet":"판매가 650,000원"}
+        with patch.dict(os.environ,{"G2B_SERVICE_KEY":"","SERPAPI_API_KEY":"test","TAVILY_API_KEY":"test"}), patch("main.search",side_effect=[RuntimeError("limit"),{"results":[record]}]) as req:
+            r=TestClient(app).post("/api/market/compare",json=self.item).json()
+            self.assertEqual(req.call_count,2)
+            self.assertEqual(r["reference"],650000)
+
+    def test_shopping_exact_model_and_accessory_rejection(self):
+        from market import estimate
+        base={"url":"https://example.com/product","snippet":"판매가 650,000원"}
+        exact=estimate(self.item,{"results":[dict(base,title="삼성 AM130BN4DBH1 무풍 4way 시스템 에어컨")]})
+        self.assertEqual(exact["reference"],650000)
+        accessory=estimate(self.item,{"results":[dict(base,title="AM130BN4DBH1 실내기 호환 리모컨")]})
+        self.assertIsNone(accessory["reference"])
