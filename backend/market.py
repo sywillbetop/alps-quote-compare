@@ -94,11 +94,17 @@ def brand_hint(note):
     return next(("LG" if b in ("LG","엘지") else b for b in _BRANDS if b.lower() in str(note).lower()),"")
 
 def make_query(item):
-    parts=[item.get("brand",""),item.get("name",""),item.get("model",""),item.get("spec","")]
+    name = str(item.get("name","")).replace("천정","천장")
+    name = re.sub(r"[()]", " ", name)
+    name = re.sub(r"냉난방(?!기)", "냉난방기", name)
+    name = re.sub(r"천장형(?=냉)", "천장형 ", name)
+    parts=[item.get("brand",""),name,item.get("model",""),item.get("spec","")]
     if item["category"]=="시공":
         parts += [item.get("unit",""),"시공 단가"]
+    elif item["category"]=="제품":
+        parts += ["업소용 에어컨" if re.search(r"냉난방|냉방|실외기|실내기|컨버터블",name) else "", "판매 가격", "-중고", "-냉장고"]
     else:
-        parts += ["제품 판매 가격" if item["category"]=="제품" else "자재 단가"]
+        parts += ["자재 단가", "-중고"]
     return " ".join(str(p).strip() for p in parts if p).strip()[:150]
 
 def compare_record(item, record):
@@ -129,6 +135,8 @@ def compare_record(item, record):
         if spec and not sizes and len(spec)>=3 and spec not in nt: return None
         if category=="제품" and not sizes: return None
     if category=="제품":
+        if any(x in nt for x in ("냉장고","냉동전용고","주방가전")): return None
+        if "컨버터블" in name and "컨버터블" not in nt: return None
         if "실외기" in name and "실외기" not in nt: return None
         if "실내기" in name and "실내기" not in nt: return None
         if "냉난방" in name and not ("냉난방" in nt or "냉온풍" in nt or "온풍" in nt): return None
