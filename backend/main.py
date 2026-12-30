@@ -4,6 +4,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 import httpx
 from quote_parser import parse_excel
+from document_import import read_other
 from quote_export import ExportRequest, render_workbook
 from fastapi.responses import StreamingResponse
 from market import configured, search, make_query, estimate, benchmark
@@ -12,13 +13,13 @@ import os
 from io import BytesIO
 import re
 
-app = FastAPI(title="Alps HVAC Quote Analyzer", version="0.6.0")
+app = FastAPI(title="Alps HVAC Quote Analyzer", version="0.7.0")
 app.add_middleware(
     CORSMiddleware, allow_origins=["*"], allow_credentials=False,
     allow_methods=["*"], allow_headers=["*"],
 )
 
-ALLOWED = {".xlsx", ".xls", ".docx", ".pdf"}
+ALLOWED = {".xlsx", ".xls", ".xlsm", ".docx", ".pdf", ".pptx", ".ppt", ".csv", ".tsv", ".txt", ".rtf", ".odt", ".ods", ".odp", ".hwp", ".hwpx"}
 MAX_BYTES = 20 * 1024 * 1024
 
 def read_xlsx(data: bytes) -> str:
@@ -59,7 +60,7 @@ def read_docx(data: bytes) -> str:
 def read_pdf(data: bytes) -> str:
     from pypdf import PdfReader
     reader = PdfReader(BytesIO(data))
-    return "\n".join((page.extract_text() or "") for page in reader.pages)
+    return "\n".join((page.extract_text(extraction_mode="layout") or "") for page in reader.pages)
 
 def extract_amounts(text: str):
     found = []
@@ -79,30 +80,31 @@ async def analyze_quote(file: UploadFile = File(...)):
     filename = file.filename or "upload"
     suffix = Path(filename).suffix.lower()
     if suffix not in ALLOWED:
-        raise HTTPException(400, "지원 파일은 xls, xlsx, docx, pdf입니다. 구형 doc 파일은 docx 또는 PDF로 저장해 주세요.")
+        raise HTTPException(400, "지원하지 않는 형식입니다. 구형 DOC는 PDF, DOCX, JPG 등으로 변환해 주세요.")
     data = await file.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
         raise HTTPException(413, "파일은 20MB 이하로 올려주세요.")
     if not data:
         raise HTTPException(400, "빈 파일입니다.")
     try:
-        if suffix in {".xlsx", ".xls"}:
-            parsed = parse_excel(data, suffix)
+        if suffix in {".xlsx", ".xls", ".xlsm"}:
+            parsed = parse_excel(data, ".xlsx" if suffix == ".xlsm" else suffix)
             return {"filename": filename, "file_type": suffix, **parsed, "needs_review": True, "notice": "자동 분석 결과입니다. 원본 및 시장가격 조건을 확인하세요."}
         elif suffix == ".docx": text = read_docx(data)
-        else: text = read_pdf(data)
+        elif suffix == ".pdf": text = read_pdf(data)
+        else: text = read_other(data,suffix)
     except Exception as exc:
         raise HTTPException(422, f"파일을 읽지 못했습니다: {type(exc).__name__}") from exc
     return {
         "filename": filename, "file_type": suffix, "text": text,
         "amount_candidates": extract_amounts(text), "needs_review": True,
-        "notice": "자동 추출 결과입니다. 원본 견적서와 금액·단위를 꼭 대조해 주세요. 이미지로만 된 PDF는 아직 글자 인식을 지원하지 않습니다."
+        "notice": "자동 추출 결과입니다. 원본 견적서와 금액·단위를 꼭 대조해 주세요. 이미지 기반 PDF의 문자 인식은 브라우저에서 처리합니다."
     }
 
 
 @app.get("/api/market/config")
 def market_config():
-    return {"providers": configured(), "procurement": bool(os.getenv("G2B_SERVICE_KEY")), "version": "0.6.0"}
+    return {"providers": configured(), "procurement": bool(os.getenv("G2B_SERVICE_KEY")), "version": "0.7.0"}
 
 class MarketRequest(BaseModel):
     query: str = Field(min_length=2, max_length=150)
@@ -177,3 +179,25 @@ def export_quote(request: ExportRequest):
     return StreamingResponse(render_workbook(request),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition":'attachment; filename="alps-quote.xlsx"'})
+
+@app.post("/api/quotes/image-preview")
+async def image_preview(file: UploadFile = File(...)):
+    """Convert formats not consistently decoded by web browsers into PNG."""
+    from PIL import Image, ImageOps
+    suffix=Path(file.filename or "").suffix.lower()
+    if suffix not in {".tif", ".tiff", ".heic", ".heif"}:
+        raise HTTPException(400,"지원하지 않는 변환 형식입니다.")
+    data=await file.read(MAX_BYTES+1)
+    if len(data)>MAX_BYTES:raise HTTPException(413,"파일은 20MB 이하로 올려주세요.")
+    try:
+        if suffix in {".heic",".heif"}:
+            from pillow_heif import register_heif_opener
+            register_heif_opener()
+        with Image.open(BytesIO(data)) as image:
+            if image.width*image.height>50_000_000:raise ValueError("image too large")
+            converted=ImageOps.exif_transpose(image).convert("RGB")
+            converted.thumbnail((3800,3800))
+            out=BytesIO();converted.save(out,"PNG");out.seek(0)
+        return StreamingResponse(out,media_type="image/png")
+    except Exception as exc:
+        raise HTTPException(422,"사진을 변환하지 못했습니다. JPG 또는 PNG로 저장해 다시 시도하세요.") from exc
