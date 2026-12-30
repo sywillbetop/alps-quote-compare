@@ -8,6 +8,7 @@ from document_import import read_other
 from quote_export import ExportRequest, render_workbook
 from fastapi.responses import StreamingResponse
 from market import configured, search, make_query, estimate, benchmark
+from usage_store import snapshot, storage_mode, UsageStorageError, UsageLimitError
 from procurement import lookup as procurement_lookup
 import os
 from io import BytesIO
@@ -104,7 +105,20 @@ async def analyze_quote(file: UploadFile = File(...)):
 
 @app.get("/api/market/config")
 def market_config():
-    return {"providers": configured(), "procurement": bool(os.getenv("G2B_SERVICE_KEY")), "version": "0.7.0"}
+    return {"providers": configured(), "procurement": bool(os.getenv("G2B_SERVICE_KEY")), "version": "0.7.0", "usage_storage": storage_mode()}
+
+@app.get("/api/market/usage")
+def market_usage():
+    try:
+        result = snapshot()
+    except UsageStorageError:
+        raise HTTPException(503, "사용량 DB 연결 실패") from None
+    enabled = set(configured())
+    if os.getenv("G2B_SERVICE_KEY"):
+        enabled.add("g2b")
+    for row in result["providers"]:
+        row["configured"] = row["provider"] in enabled
+    return result
 
 class MarketRequest(BaseModel):
     query: str = Field(min_length=2, max_length=150)
@@ -119,6 +133,8 @@ def market_search(request: MarketRequest):
         raise HTTPException(400, "검색어를 입력하세요.")
     try:
         return search(query, request.provider)
+    except UsageStorageError:
+        raise HTTPException(503, "API 사용량 DB 연결 실패") from None
     except RuntimeError:
         raise HTTPException(429, "검색 한도 또는 제공자 오류입니다.")
     except (httpx.HTTPError, ValueError, KeyError):
@@ -150,6 +166,7 @@ def compare_market(item: CompareItem):
     providers = configured()
     ordered = [p for p in ("serpapi","tavily") if p in providers] if data["category"] != "시공" else [p for p in ("tavily",) if p in providers]
     result = None
+    provider_failures = []
     query = make_query(data)
     if fallback and not fallback["historic"] and data["category"] == "시공":
         result = fallback
@@ -160,15 +177,21 @@ def compare_market(item: CompareItem):
                 candidate = estimate(data, search(q, provider))
                 if result is None or candidate["status"] == "reference": result = candidate
                 if candidate["status"] == "reference": break
+            except UsageStorageError:
+                provider_failures.append("storage")
+            except UsageLimitError:
+                provider_failures.append("limit")
             except (httpx.HTTPError, ValueError, KeyError, RuntimeError):
-                continue
+                provider_failures.append("provider")
         if (not result or result["status"] != "reference") and fallback:
             result = fallback
     if not result or result["status"] != "reference" and not fallback:
         if procurement:
             result = procurement.copy()
         elif not result:
-            result = {"status":"insufficient","reference":None,"min":None,"max":None,"count":0,"evidence":[],"leads":[],"query":query,"reason":"가격 근거를 찾지 못했거나 검색 한도에 도달했습니다."}
+            status = "error" if "storage" in provider_failures else "limited" if "limit" in provider_failures else "error" if provider_failures else "insufficient"
+            reason = "API 사용량 DB 연결 실패" if "storage" in provider_failures else "API 호출 한도 도달" if "limit" in provider_failures else "검색 제공자 응답 오류" if provider_failures else "연결된 검색 제공자가 없습니다."
+            result = {"status":status,"reference":None,"min":None,"max":None,"count":0,"evidence":[],"leads":[],"query":query,"reason":reason}
     result["procurement_state"] = procurement_state
     if procurement and result.get("kind") != "procurement":
         result["procurement"] = procurement
@@ -201,3 +224,4 @@ async def image_preview(file: UploadFile = File(...)):
         return StreamingResponse(out,media_type="image/png")
     except Exception as exc:
         raise HTTPException(422,"사진을 변환하지 못했습니다. JPG 또는 PNG로 저장해 다시 시도하세요.") from exc
+
