@@ -9,24 +9,11 @@ import httpx
 
 # Public, unauthenticated API: restrict outbound requests; no paid overage by default.
 _lock = threading.Lock()
-_usage = {}
 _cache = {}
+from usage_store import reserve, UsageLimitError
+
 def allowed(provider):
-    day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    month = day[:7]
-    limit = int(os.getenv("MARKET_DAILY_LIMIT", "60"))
-    monthly = int(os.getenv("MARKET_MONTHLY_LIMIT", "500"))
-    if provider == "serpapi":
-        monthly = min(monthly, 200)
-    elif provider == "g2b":
-        monthly = min(monthly, 300)
-    with _lock:
-        for k in list(_usage):
-            if k[1] not in (day, month): del _usage[k]
-        for period, cap in ((day, limit),(month,monthly)):
-            if _usage.get((provider,period),0)>=cap: return False
-        for period in (day,month): _usage[provider,period]=_usage.get((provider,period),0)+1
-        return True
+    return reserve(provider)
 
 def url_ok(url):
     return isinstance(url,str) and urlparse(url).scheme in ("http","https") and bool(urlparse(url).netloc)
@@ -45,7 +32,7 @@ def search(query, provider):
         hit=_cache.get(key)
         if hit and now-hit[0]<300: return hit[1]
     if not allowed(provider):
-        raise RuntimeError("검색 한도에 도달했습니다.")
+        raise UsageLimitError("검색 한도에 도달했습니다.")
     if provider=="tavily":
         r=httpx.post("https://api.tavily.com/search",headers={"Authorization":"Bearer "+os.environ["TAVILY_API_KEY"]},json={"query":query,"search_depth":"basic","max_results":6,"country":"south korea"},timeout=20)
         r.raise_for_status()
@@ -282,3 +269,4 @@ def benchmark(item):
     # are related benchmarks, never claims about actual bid competitiveness.
     close=bool(model in ("vw0830m2s","am300axvghh1") and same_unit and item["category"]=="제품")
     return dict(status="benchmark",reference=round(median(vals)),min=min(vals),max=max(vals),count=len({x["url"] for x in data}),evidence=data,leads=[],basis_unit=ref_unit,same_unit=same_unit,close=close,historic=historic,checked_at=BENCHMARK_DATE,reason=scope,query=make_query(item))
+
