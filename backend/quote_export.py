@@ -13,6 +13,8 @@ class ExportItem(BaseModel):
     quantity: float | None = Field(default=None,gt=0,le=1_000_000,allow_inf_nan=False)
     unit_price: float | None = Field(default=None,ge=0,le=1_000_000_000,allow_inf_nan=False)
     note: str = Field(default="",max_length=300)
+    fixed_amount: int | None = Field(default=None,ge=0,le=1_000_000_000_000_000)
+    reuse: bool = False
 
 class ExportMeta(BaseModel):
     site:str=Field(default="",max_length=120)
@@ -54,14 +56,14 @@ def render_workbook(req:ExportRequest):
     ws.append(["품목","규격 / 모델","수량","단위","견적 단가","공급가액","비고"])
     for c in ws[5]:c.font=Font(bold=True,color="FFFFFF");c.fill=PatternFill("solid",fgColor="214969")
     for i,x in enumerate(req.items,start=6):
-        ws.append([safe(x.name),safe(" · ".join(filter(None,[x.spec,x.model]))),x.quantity,safe(x.unit),x.unit_price,f'=IF(OR(C{i}="",E{i}=""),"",ROUND(C{i}*E{i},0))',safe(x.note)])
+        ws.append([safe(x.name),safe(" · ".join(filter(None,[x.spec,x.model]))),x.quantity,safe(x.unit),x.unit_price,'재사용' if x.reuse else x.fixed_amount if x.fixed_amount is not None else f'=IF(OR(C{i}="",E{i}=""),"",ROUND(C{i}*E{i},0))',safe(x.note)])
         for col in ("E","F"):ws[f"{col}{i}"].number_format="#,##0"
         ws[f"A{i}"].alignment=Alignment(wrap_text=True)
         ws[f"B{i}"].alignment=Alignment(wrap_text=True)
     end=5+len(req.items); r=end+1
     ws.append(["입력된 공급가액",None,None,None,None,f"=SUM(F6:F{end})"])
     ws.append(["부가세" if req.vat else "부가세 별도",None,None,None,None,f"=ROUND(F{r}*0.1,0)" if req.vat else 0])
-    ws.append(["포함 항목 견적 합계",None,None,None,None,f'=IF(COUNT(F6:F{end})<ROWS(F6:F{end}),"미확정",F{r}+F{r+1})'])
+    ws.append(["포함 항목 견적 합계",None,None,None,None,f'=IF(COUNT(F6:F{end})+COUNTIF(F6:F{end},"재사용")<ROWS(F6:F{end}),"미확정",F{r}+F{r+1})'])
     for j in range(r,r+3):
         ws[f"F{j}"].number_format="#,##0";ws[f"A{j}"].font=Font(bold=True);ws[f"F{j}"].font=Font(bold=True)
     ws.append(["별도 공사",safe(", ".join(m.excluded))]);ws.append(["미정 (견적 미포함)",safe(", ".join(m.unknown))])
