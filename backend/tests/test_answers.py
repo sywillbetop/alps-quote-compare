@@ -40,11 +40,11 @@ class KilowattTest(unittest.TestCase):
             self.assertIn("kW 환산", found["excerpt"])
 
     def test_neighbouring_size_is_not_accepted(self):
-        for pyeong, kw in [("18", "7.2"), ("36", "14.5"), ("40", "13.0")]:
+        for pyeong, kw in [("17", "7.2"), ("36", "14.5"), ("40", "13.0")]:
             self.assertIsNone(match(self.indoor(pyeong), self.listing(kw)), pyeong)
 
     def test_unconfirmed_size_is_not_converted(self):
-        self.assertIsNone(match(self.indoor("13"), self.listing("5.2")))
+        self.assertIsNone(match(self.indoor("16"), self.listing("5.2")))
 
     def test_stated_pyeong_and_model_number_come_first(self):
         self.assertIsNone(match(self.indoor("15"), "삼성 시스템에어컨 실내기 4way 18평 7.2kW"))

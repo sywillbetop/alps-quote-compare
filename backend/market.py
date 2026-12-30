@@ -92,7 +92,11 @@ def sizes_in(text):
 
 # Confirmed by the owner and by model numbers in real quotes. There is no fixed ratio,
 # so other sizes are not converted. The first value is the default for that size.
-_KW_BY_PYEONG = {15: (6.0, 7.2), 36: (13.0,), 40: (14.5,)}
+_KW_BY_PYEONG = {
+    6: (2.3,), 8: (3.2,), 10: (4.0,), 12: (4.7,), 13: (5.2,),
+    15: (6.0, 7.2), 17: (7.0,), 18: (7.2,), 20: (8.1,), 23: (8.3,),
+    28: (10.0,), 30: (11.0,), 36: (13.0,), 40: (14.5,), 58: (21.0,), 63: (23.0,),
+}
 _KW_TOLERANCE = 0.03
 ALTERNATE_KW_NOTICE = "15평을 7.2kW 상품으로 대조했습니다. 18평급일 수 있으니 모델명을 확인해 주세요."
 
@@ -101,11 +105,20 @@ def matches_by_kilowatt(required, found):
     missing = required - found
     kilowatts = [n for n, u in found if u == "kw"]
     if not kilowatts or any(u == "평" for _, u in found) or any(u != "평" for _, u in missing): return None
+    cooling = min(kilowatts)
+    # Ignore floating-point noise at midpoints such as 7.1 between 7.0 and 7.2.
+    distances = {size: round(abs(cooling - values[0]), 10)
+                 for size, values in _KW_BY_PYEONG.items()}
+    nearest = min(distances, key=distances.get)
+    distance = distances[nearest]
+    if list(distances.values()).count(distance) != 1: return None
+    default = _KW_BY_PYEONG[nearest][0]
+    if distance > default * _KW_TOLERANCE: return None
     kind = "default"
     for n, _ in missing:
-        near = [i for i, kw in enumerate(_KW_BY_PYEONG.get(n, ())) if abs(min(kilowatts) - kw) <= kw*_KW_TOLERANCE]
-        if not near: return None
-        if near[0]: kind = "alternate"
+        if n == nearest: continue
+        if default not in _KW_BY_PYEONG.get(n, ())[1:]: return None
+        kind = "alternate"
     return kind
 
 def extract_price_mentions(s):
@@ -169,6 +182,14 @@ def compare_record(item, record, diagnostics=None):
     if model and not any(normalized(token)==model for token in re.findall(r"[A-Za-z0-9][A-Za-z0-9-]{4,}",title)): return rejected("동일 모델 확인 불가")
     sizes=_SIZE.findall(item["name"]+" "+item.get("spec",""))
     required, found = sizes_in(item["name"]+" "+item.get("spec","")), sizes_in(full)
+    if not model and category == "제품":
+        horsepower = {n for n, u in required if u == "마력"}
+        area = {n for n, u in required if u == "평"}
+        if len(horsepower) == len(area) == 1:
+            listed_area = {n for n, u in found if u == "평"}
+            if {n for n, u in found if u == "마력"} != horsepower or (listed_area and listed_area != area):
+                return rejected("용량 또는 규격 확인 불가")
+            required = {(n, u) for n, u in required if u != "평"}
     converted = False
     if not model and not required <= found:
         indoor_unit = category=="제품" and "실외기" not in name and ("실내기" in name or is_unit(name))
