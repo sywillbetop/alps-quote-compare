@@ -35,30 +35,39 @@ def search(query, provider):
         if hit and now-hit[0]<300: return hit[1]
     if not allowed(provider):
         raise UsageLimitError("검색 한도에 도달했습니다.")
+    dropped={}
+    def drop(reason):dropped[reason]=dropped.get(reason,0)+1
     if provider=="tavily":
         r=httpx.post("https://api.tavily.com/search",headers={"Authorization":"Bearer "+os.environ["TAVILY_API_KEY"]},json={"query":query,"search_depth":"basic","max_results":6,"country":"south korea"},timeout=20)
         r.raise_for_status()
         records=[]
-        for x in r.json().get("results",[]):
-            if not url_ok(x.get("url")): continue
+        received=r.json().get("results",[])
+        for x in received:
+            if not url_ok(x.get("url")):
+                drop("판매처 주소 없음"); continue
             content=str(x.get("content",""))[:1000]
             records.append({"title":str(x.get("title","")),"url":x["url"],"snippet":content,"prices":extract_krw(content),"source":"Tavily"})
     elif provider=="serpapi":
         r=httpx.get("https://serpapi.com/search.json",params={"engine":"google_shopping","q":query,"gl":"kr","hl":"ko","api_key":os.environ["SERPAPI_API_KEY"]},timeout=20)
         r.raise_for_status()
         payload=r.json()
-        if payload.get("error"): raise RuntimeError("검색 제공자 오류")
+        # An empty result is reported by the provider as an error; it is not an outage.
+        if payload.get("error") and "hasn't returned any results" not in str(payload["error"]): raise RuntimeError("검색 제공자 오류")
         records=[]
-        for x in payload.get("shopping_results",[])[:20]:
+        received=payload.get("shopping_results",[])[:20]
+        for x in received:
             url=x.get("link") or x.get("product_link")
-            if not url_ok(url) or x.get("second_hand_condition") or x.get("installment"): continue
+            skip="판매처 주소 없음" if not url_ok(url) else "중고 상품" if x.get("second_hand_condition") else "할부 상품" if x.get("installment") else None
+            if skip:
+                drop(skip); continue
             price_text=str(x.get("price",""))
             prices=extract_krw(price_text)
-            if not prices: continue
+            if not prices:
+                drop("가격 표시 없음"); continue
             records.append({"title":str(x.get("title","")),"url":url,"snippet":" · ".join([str(x.get("source","")), "판매가 "+price_text, str(x.get("delivery",""))]),"prices":prices,"source":"Google Shopping","merchant":str(x.get("source",""))})
     else:
         raise ValueError("지원하지 않는 검색 제공자")
-    result={"query":query,"provider":provider,"searched_at":datetime.now(timezone.utc).isoformat(),"results":records,"notice":"검색 결과의 가격은 후보입니다. 동일 모델, 수량 단위, 세금, 설치·배송 조건을 확인한 뒤 비교하세요."}
+    result={"raw_count":len(received),"dropped":dropped,"query":query,"provider":provider,"searched_at":datetime.now(timezone.utc).isoformat(),"results":records,"notice":"검색 결과의 가격은 후보입니다. 동일 모델, 수량 단위, 세금, 설치·배송 조건을 확인한 뒤 비교하세요."}
     # In-memory temporary cache only; no persistent provider data storage.
     with _lock:
         if len(_cache)>=128: _cache.clear()
@@ -388,5 +397,6 @@ def benchmark(item):
     # Only the known product model is a close comparison. Other published price lists
     # are related benchmarks, never claims about actual bid competitiveness.
     close=bool(model in ("vw0830m2s","am300axvghh1") and same_unit and item["category"]=="제품")
-    return dict(status="benchmark",reference=round(median(vals)),min=min(vals),max=max(vals),count=len({x["url"] for x in data}),evidence=data,leads=[],basis_unit=ref_unit,same_unit=same_unit,close=close,historic=historic,checked_at=BENCHMARK_DATE,reason=scope,query=make_query(item),other_brand=other_brand)
+    scope="고정 참고가(실시간 검색 결과 아님) · "+scope
+    return dict(status="benchmark",fixed=True,reference=round(median(vals)),min=min(vals),max=max(vals),count=len({x["url"] for x in data}),evidence=data,leads=[],basis_unit=ref_unit,same_unit=same_unit,close=close,historic=historic,checked_at=BENCHMARK_DATE,reason=scope,query=make_query(item),other_brand=other_brand)
 

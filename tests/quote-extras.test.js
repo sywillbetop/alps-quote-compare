@@ -20,3 +20,7 @@ X.clearChoice(row,storage);assert.equal(X.loadChoice(row,storage),null);
 assert.equal(X.saveChoice(row,{...card,url:'javascript:alert(1)'},storage),false);
 console.log('Quote extras tests passed');
 assert(X.pastText(range,200,'대').startsWith('내가 작성한 견적'));
+const B=require('../quote-builder');
+const fixed=B.comparison(100,{reference:50,status:'benchmark',same_unit:true,fixed:true});
+assert.equal(fixed.label,'고정 참고가');assert.equal(fixed.delta,undefined);
+assert.equal(B.comparison(100,{reference:50,fixed:true,other_brand:'LG'}).label,'타사(LG) 고정 참고가');

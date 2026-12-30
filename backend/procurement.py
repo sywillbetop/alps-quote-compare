@@ -2,6 +2,8 @@
 import os
 import re
 import time
+import logging
+from collections import Counter
 import threading
 from datetime import datetime, timedelta, timezone
 from statistics import median
@@ -77,52 +79,57 @@ def exact_model(model, text):
     if not re.fullmatch(r"[A-Z0-9]{5,40}",model): return False
     return any(re.sub(r"[-\s]","",t).upper()==model for t in re.findall(r"[A-Za-z0-9][A-Za-z0-9-]{4,}",str(text)))
 
-def row_candidate(item,r):
+def row_candidate(item,r,diagnostics=None):
+    def no(reason):
+        if diagnostics is not None: diagnostics.append(reason)
+        return None
     spec=str(r.get("prdctSpecNm",""))
     brand=str(r.get("prdctMakrNm",""))
     n=normalized(item["name"])
     sub=str(r.get("dtilPrdctClsfcNo",""))
     # Separate indoor units, outdoor units and standalone sets.
-    if "실외기" in n and sub!="4010180601": return None
-    if "실내기" in n and sub!="4010178701": return None
-    if "실외기" not in n and "실내기" not in n and sub not in ("4010178702","4010170101"): return None
+    if "실외기" in n and sub!="4010180601": return no("품목 분류 불일치")
+    if "실내기" in n and sub!="4010178701": return no("품목 분류 불일치")
+    if "실외기" not in n and "실내기" not in n and sub not in ("4010178702","4010170101"): return no("품목 분류 불일치")
     if "냉방전용" in n and "실내기" in n:
-        if "난방" in spec or "냉난방" in spec or "냉방전용" not in spec: return None
+        if "난방" in spec or "냉난방" in spec or "냉방전용" not in spec: return no("냉난방 구분 불일치")
     model=item.get("model","")
     if model:
-        if not exact_model(model,spec): return None
+        if not exact_model(model,spec): return no("동일 모델 확인 불가")
     else:
         required=dimensions(item["name"]+" "+item.get("spec",""))
-        if not required or not any(u in ("평","hp","kw") for _,u in required): return None
-        if not required.issubset(dimensions(spec)): return None
-        if item.get("brand") and normalized(item["brand"]) not in normalized(brand+" "+spec): return None
+        if not required or not any(u in ("평","hp","kw") for _,u in required): return no("용량 정보 부족")
+        if not required.issubset(dimensions(spec)): return no("용량 또는 규격 확인 불가")
+        if item.get("brand") and normalized(item["brand"]) not in normalized(brand+" "+spec): return no("제조사 확인 불가")
         # A ceiling/standing configuration is not interchangeable.
-        if "천장" in n and not any(x in spec for x in ("천장","천정")): return None
-        if "스탠드" in n and not any(x in spec for x in ("스탠드","바닥","상치")): return None
+        if "천장" in n and not any(x in spec for x in ("천장","천정")): return no("설치 형태 불일치")
+        if "스탠드" in n and not any(x in spec for x in ("스탠드","바닥","상치")): return no("설치 형태 불일치")
     try:
         price=int(str(r["cntrctPrceAmt"]).replace(",",""))
-    except (ValueError,KeyError,TypeError): return None
-    if not 100<=price<=100_000_000: return None
+    except (ValueError,KeyError,TypeError): return no("계약 단가 없음")
+    if not 100<=price<=100_000_000: return no("계약 단가 범위 밖")
     end=str(r.get("cntrctEndDate","")).replace("-","")[:8]
-    if not re.fullmatch(r"\d{8}",end) or end<datetime.now(KST).strftime("%Y%m%d"): return None
+    if not re.fullmatch(r"\d{8}",end) or end<datetime.now(KST).strftime("%Y%m%d"): return no("계약 기간 만료")
     unit=str(r.get("prdctUnit","")).strip()
-    if not unit:return None
+    if not unit:return no("단위 불일치")
     # Only the same count-unit, never package or full-project prices.
     u=str(item.get("unit","")).lower()
-    if u!=unit.lower() and not (u in ("대","개","ea") and unit.lower() in ("대","개","ea")):return None
+    if u!=unit.lower() and not (u in ("대","개","ea") and unit.lower() in ("대","개","ea")):return no("단위 불일치")
     ident=str(r.get("prdctIdntNo",""))
-    if not re.fullmatch(r"\d{8}",ident):return None
+    if not re.fullmatch(r"\d{8}",ident):return no("물품식별번호 없음")
     return {"price":price,"title":"나라장터 "+str(r.get("cntrctCorpNm") or brand or "계약품목"),"url":PORTAL,
         "item_id":ident,"model_match":bool(model),"unit":unit,
         "excerpt":" · ".join(filter(None,[spec,"물품식별번호 "+ident,"단위 "+unit,
           str(r.get("prdctDlvryCndtnNm","")),str(r.get("vatAplDivNm","")),"계약 종료 "+end]))[:500]}
 
 def estimate_procurement(item,records):
-    seen=set(); evidence=[]
+    seen=set(); evidence=[]; why=[]
     for r in records:
-        candidate=row_candidate(item,r)
+        candidate=row_candidate(item,r,why)
         if not candidate or candidate["item_id"] in seen:continue
         seen.add(candidate["item_id"]); evidence.append(candidate)
+    reasons=",".join(f"{k}:{v}" for k,v in Counter(why).most_common())
+    logging.getLogger("uvicorn.error").info("market_filter provider=g2b raw=%d passed=%d rejected=%d reasons=%s",len(records),len(records)-len(why),len(why),reasons or "-")
     if not evidence:return None
     # No pooling different declared units. Keep the dominant exact unit group.
     groups={}

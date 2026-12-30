@@ -8,6 +8,7 @@ from quote_parser import parse_excel
 from document_import import read_other
 from quote_export import ExportRequest, render_workbook
 from fastapi.responses import StreamingResponse
+from synonyms import canonical, is_unit
 from market import configured, search, make_query, estimate, benchmark
 from usage_store import snapshot, storage_mode, UsageStorageError, UsageLimitError
 from ip_alert import AccessAuditMiddleware
@@ -125,6 +126,24 @@ def market_usage():
         row["configured"] = row["provider"] in enabled
     return result
 
+def log_filter(provider, payload, outcome):
+    """Counts and fixed reason labels only: never the query, titles or URLs."""
+    usable=len(payload.get("results",[])); unmatched=sum(d["count"] for d in outcome.get("diagnostics",[]))
+    dropped=payload.get("dropped",{}); rejected=unmatched+sum(dropped.values())
+    reasons=",".join([f'{k}:{v}' for k,v in dropped.items()]+[f'{d["reason"]}:{d["count"]}' for d in outcome.get("diagnostics",[])])
+    logging.getLogger("uvicorn.error").info("market_filter provider=%s raw=%s usable=%d passed=%d rejected=%d reasons=%s",
+        provider, payload.get("raw_count",usable), usable, usable-unmatched, rejected, reasons or "-")
+
+def lump_sum(data):
+    """'식' bundles a whole job, so no public unit price is comparable."""
+    if data["unit"].strip() not in ("식","1식","일식"): return None
+    name=canonical(data["name"].replace(" ",""))
+    if data["category"]=="제품" and (is_unit(name) or "전열교환기" in name):
+        status,reason="spec_check","장비가 '식'으로 적혀 있습니다. 모델·사양과 대수를 확인해 주세요."
+    else:
+        status,reason="site_check","'식' 항목은 공사 범위가 현장마다 달라 공개 가격과 비교하지 않습니다. 직접 작성한 과거 견적이나 현장 범위를 확인해 주세요."
+    return {"status":status,"reason":reason,"reference":None,"min":None,"max":None,"count":0,"evidence":[],"leads":[],"query":"","procurement_state":"not_searched"}
+
 def log_procurement_failure(exc):
     """Exception messages may contain the service key, so only fixed fields are logged."""
     code = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
@@ -188,6 +207,8 @@ def compare_market(item: CompareItem):
     data = item.model_dump()
     if data["category"] not in ("제품", "자재", "시공"):
         raise HTTPException(400, "지원하지 않는 품목 분류입니다.")
+    lump = lump_sum(data)
+    if lump: return lump
     fallback = benchmark(data)
     procurement = None
     procurement_state = "not_configured"
@@ -212,7 +233,9 @@ def compare_market(item: CompareItem):
         for provider in ordered:
             try:
                 q = query + " 가격" if provider == "tavily" and data["category"] != "시공" else query
-                candidate = estimate(data, search(q, provider))
+                payload = search(q, provider)
+                candidate = estimate(data, payload)
+                log_filter(provider, payload, candidate)
                 search_observations.append(candidate)
                 if result is None or candidate["status"] == "reference": result = candidate
                 if candidate["status"] == "reference": break

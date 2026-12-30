@@ -52,7 +52,9 @@ function calculateTotals(items,vat){
 }
 function comparison(ours,m){
  if(!Number.isFinite(ours)||!m||!Number.isFinite(m.reference)||m.reference<=0)return null;
- if(m.other_brand)return {label:'타사('+m.other_brand+') 참고',className:'neutral'};
+ if(m.other_brand)return {label:'타사('+m.other_brand+')'+(m.fixed?' 고정 참고가':' 참고'),className:'neutral'};
+ // A built-in price is shown with its source but never turned into a difference.
+ if(m.fixed)return {label:'고정 참고가',className:'neutral'};
  if(m.status==='benchmark'&&!m.same_unit)return {label:'단위 다름',className:'neutral'};
  let v=m.reference,delta=ours-v,pct=delta/v*100;
  return {delta,pct,label:delta===0?'같음':'우리 '+Math.abs(Math.round(pct*10)/10)+'% '+(delta>0?'높음':'낮음'),className:delta>0?'high':delta<0?'good':'neutral'};
