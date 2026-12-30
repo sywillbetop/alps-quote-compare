@@ -10,6 +10,7 @@ from fastapi.responses import StreamingResponse
 from market import configured, search, make_query, estimate, benchmark
 from usage_store import snapshot, storage_mode, UsageStorageError, UsageLimitError
 from ip_alert import AccessAuditMiddleware
+from quote_store import router as quote_vault_router
 from procurement import lookup as procurement_lookup
 import os
 from io import BytesIO
@@ -17,6 +18,7 @@ import re
 
 app = FastAPI(title="Alps HVAC Quote Analyzer", version="0.7.0")
 app.add_middleware(AccessAuditMiddleware)
+app.include_router(quote_vault_router)
 app.add_middleware(
     CORSMiddleware, allow_origins=["*"], allow_credentials=False,
     allow_methods=["*"], allow_headers=["*"],
@@ -169,6 +171,7 @@ def compare_market(item: CompareItem):
     ordered = [p for p in ("serpapi","tavily") if p in providers] if data["category"] != "시공" else [p for p in ("tavily",) if p in providers]
     result = None
     provider_failures = []
+    search_observations = []
     query = make_query(data)
     if fallback and not fallback["historic"] and data["category"] == "시공":
         result = fallback
@@ -177,6 +180,7 @@ def compare_market(item: CompareItem):
             try:
                 q = (data["model"]+" 판매 가격") if provider == "serpapi" and data["model"] else query
                 candidate = estimate(data, search(q, provider))
+                search_observations.append(candidate)
                 if result is None or candidate["status"] == "reference": result = candidate
                 if candidate["status"] == "reference": break
             except UsageStorageError:
@@ -188,12 +192,27 @@ def compare_market(item: CompareItem):
         if (not result or result["status"] != "reference") and fallback:
             result = fallback
     if not result or result["status"] != "reference" and not fallback:
-        if procurement:
+        if procurement and not result:
             result = procurement.copy()
         elif not result:
             status = "error" if "storage" in provider_failures else "limited" if "limit" in provider_failures else "error" if provider_failures else "insufficient"
             reason = "API 사용량 DB 연결 실패" if "storage" in provider_failures else "API 호출 한도 도달" if "limit" in provider_failures else "검색 제공자 응답 오류" if provider_failures else "연결된 검색 제공자가 없습니다."
             result = {"status":status,"reference":None,"min":None,"max":None,"count":0,"evidence":[],"leads":[],"query":query,"reason":reason}
+    # Preserve rejected search leads even when a fallback benchmark is shown.
+    # They are never inserted into the price median or marked as matching.
+    if search_observations:
+        combined={}
+        for observation in search_observations:
+            for lead in observation.get("leads",[]):
+                if lead.get("reason"):
+                    combined.setdefault(lead["url"],lead)
+        if combined:
+            result["rejected_leads"]=list(combined.values())[:20]
+            if not result.get("leads"):
+                result["leads"]=list(combined.values())[:20]
+    if provider_failures:
+        labels={"storage":"API 사용량 DB 연결 실패","limit":"일/월 API 호출 한도 도달","provider":"검색 제공자 응답 오류"}
+        result["provider_notices"]=[labels[x] for x in dict.fromkeys(provider_failures)]
     result["procurement_state"] = procurement_state
     if procurement and result.get("kind") != "procurement":
         result["procurement"] = procurement
