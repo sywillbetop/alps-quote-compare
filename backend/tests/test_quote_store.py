@@ -6,7 +6,7 @@ import quote_store as q
 
 class QuoteStoreTests(unittest.TestCase):
     def setup_env(self):
-        return patch.dict("os.environ",{"QUOTE_STORAGE_PASSWORD":"test-only-password","QUOTE_SESSION_SECRET":"x"*48,"DATABASE_URL":"postgresql://test.invalid/db"})
+        return patch.dict("os.environ",{"QUOTE_STORAGE_PASSWORD":"1234","QUOTE_SESSION_SECRET":"x"*48,"DATABASE_URL":"postgresql://test.invalid/db"})
 
     def test_token_expiry_signature_and_rotation(self):
         with self.setup_env():
@@ -15,7 +15,7 @@ class QuoteStoreTests(unittest.TestCase):
             self.assertTrue(q._valid(token,signing,now=1001))
             self.assertFalse(q._valid(token,signing,now=44201))
             self.assertFalse(q._valid(token+"0",signing,now=1001))
-            with patch.dict("os.environ",{"QUOTE_STORAGE_PASSWORD":"new-password-value"}):
+            with patch.dict("os.environ",{"QUOTE_STORAGE_PASSWORD":"5678"}):
                 self.assertFalse(q._valid(token,q._settings()[1],now=1001))
 
     def test_all_private_endpoints_require_token(self):
@@ -27,6 +27,14 @@ class QuoteStoreTests(unittest.TestCase):
             self.assertEqual(c.post("/api/vault/history",json={"name":"실외기","unit":"대"}).status_code,401)
         with patch.dict("os.environ",{"QUOTE_STORAGE_PASSWORD":""}):
             self.assertEqual(TestClient(app).get("/api/vault/quotes").status_code,503)
+
+    def test_pin_configuration_requires_four_ascii_digits(self):
+        with self.setup_env():
+            for invalid in ("", "123", "12345", "abcd", "１２３４", "1234\n", "test-only-password"):
+                with self.subTest(invalid=invalid), patch.dict("os.environ", {"QUOTE_STORAGE_PASSWORD":invalid}):
+                    self.assertEqual(TestClient(app).get("/api/vault/quotes").status_code,503)
+            with patch.dict("os.environ", {"QUOTE_STORAGE_PASSWORD":"0123"}):
+                self.assertEqual(q._settings()[0],"0123")
 
     def test_scope_and_amount_rules(self):
         a=q.StoredItem(name="냉매배관",spec="동관 15mm",category="시공",unit="m",quantity=20,unit_price=20000)
@@ -74,6 +82,6 @@ class QuoteStoreTests(unittest.TestCase):
             c=TestClient(app)
             self.assertEqual(c.post("/api/vault/login",json={"password":"wrong"}).status_code,401)
             self.assertTrue(any("INSERT INTO alps_quote_login_attempt" in x.args[0] for x in conn.execute.call_args_list))
-            self.assertEqual(c.post("/api/vault/login",json={"password":"test-only-password"}).status_code,200)
+            self.assertEqual(c.post("/api/vault/login",json={"password":"1234"}).status_code,200)
             conn.execute.return_value.fetchone.return_value=(10,)
-            self.assertEqual(c.post("/api/vault/login",json={"password":"test-only-password"}).status_code,429)
+            self.assertEqual(c.post("/api/vault/login",json={"password":"1234"}).status_code,429)
