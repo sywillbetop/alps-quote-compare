@@ -3,6 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pathlib import Path
 from pydantic import BaseModel, Field
 import httpx
+import logging
 from quote_parser import parse_excel
 from document_import import read_other
 from quote_export import ExportRequest, render_workbook
@@ -124,6 +125,31 @@ def market_usage():
         row["configured"] = row["provider"] in enabled
     return result
 
+def provider_error(provider, exc):
+    """Classify upstream failures without logging keys, queries, URLs or raw response bodies."""
+    name = {"tavily":"Tavily", "serpapi":"SerpApi"}.get(provider,"검색 서비스")
+    code = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+    logging.getLogger("uvicorn.error").warning("market_provider_failure provider=%s type=%s status=%s", provider, type(exc).__name__, code)
+    if code == 401:
+        reason = "API 키 인증 실패"
+    elif code == 403:
+        reason = "접근 권한이 거부됨"
+    elif code == 432 and provider == "tavily":
+        reason = "서비스 이용 한도 또는 계정 제한"
+    elif code == 429:
+        reason = "검색 서비스 측 요청 한도 도달"
+    elif code in (400, 422):
+        reason = "검색 요청 형식이 거부됨"
+    elif code is not None and code >= 500:
+        reason = "검색 서비스 서버 장애"
+    elif isinstance(exc, httpx.TimeoutException):
+        reason = "검색 서비스 응답 시간 초과"
+    elif isinstance(exc, httpx.RequestError):
+        reason = "검색 서비스 연결 실패"
+    else:
+        reason = "검색 응답 처리 실패"
+    return f"{name}: {reason}" + (f" (HTTP {code})" if code is not None else "")
+
 class MarketRequest(BaseModel):
     query: str = Field(min_length=2, max_length=150)
     provider: str = Field(default="tavily", max_length=20)
@@ -139,10 +165,10 @@ def market_search(request: MarketRequest):
         return search(query, request.provider)
     except UsageStorageError:
         raise HTTPException(503, "API 사용량 DB 연결 실패") from None
-    except RuntimeError:
-        raise HTTPException(429, "검색 한도 또는 제공자 오류입니다.")
-    except (httpx.HTTPError, ValueError, KeyError):
-        raise HTTPException(502, "시장가격 검색 제공자 응답을 확인할 수 없습니다.")
+    except UsageLimitError:
+        raise HTTPException(429, "사이트 API 호출 한도에 도달했습니다.") from None
+    except (httpx.HTTPError, ValueError, KeyError, RuntimeError) as exc:
+        raise HTTPException(502, provider_error(request.provider, exc)) from None
 
 class CompareItem(BaseModel):
     name: str = Field(min_length=1, max_length=100)
@@ -171,6 +197,7 @@ def compare_market(item: CompareItem):
     ordered = [p for p in ("serpapi","tavily") if p in providers] if data["category"] != "시공" else [p for p in ("tavily",) if p in providers]
     result = None
     provider_failures = []
+    provider_details = []
     search_observations = []
     query = make_query(data)
     if fallback and not fallback["historic"] and data["category"] == "시공":
@@ -187,8 +214,9 @@ def compare_market(item: CompareItem):
                 provider_failures.append("storage")
             except UsageLimitError:
                 provider_failures.append("limit")
-            except (httpx.HTTPError, ValueError, KeyError, RuntimeError):
+            except (httpx.HTTPError, ValueError, KeyError, RuntimeError) as exc:
                 provider_failures.append("provider")
+                provider_details.append(provider_error(provider, exc))
         if (not result or result["status"] != "reference") and fallback:
             result = fallback
     if not result or result["status"] != "reference" and not fallback:
@@ -196,7 +224,7 @@ def compare_market(item: CompareItem):
             result = procurement.copy()
         elif not result:
             status = "error" if "storage" in provider_failures else "limited" if "limit" in provider_failures else "error" if provider_failures else "insufficient"
-            reason = "API 사용량 DB 연결 실패" if "storage" in provider_failures else "API 호출 한도 도달" if "limit" in provider_failures else "검색 제공자 응답 오류" if provider_failures else "연결된 검색 제공자가 없습니다."
+            reason = "API 사용량 DB 연결 실패" if "storage" in provider_failures else "API 호출 한도 도달" if "limit" in provider_failures else " / ".join(provider_details) if provider_details else "연결된 검색 제공자가 없습니다."
             result = {"status":status,"reference":None,"min":None,"max":None,"count":0,"evidence":[],"leads":[],"query":query,"reason":reason}
     # Preserve rejected search leads even when a fallback benchmark is shown.
     # They are never inserted into the price median or marked as matching.
@@ -211,8 +239,9 @@ def compare_market(item: CompareItem):
             if not result.get("leads"):
                 result["leads"]=list(combined.values())[:20]
     if provider_failures:
-        labels={"storage":"API 사용량 DB 연결 실패","limit":"일/월 API 호출 한도 도달","provider":"검색 제공자 응답 오류"}
-        result["provider_notices"]=[labels[x] for x in dict.fromkeys(provider_failures)]
+        labels={"storage":"API 사용량 DB 연결 실패","limit":"API 호출 한도 도달"}
+        notices = list(dict.fromkeys([labels[x] for x in provider_failures if x in labels] + provider_details))
+        result["provider_notices"] = [notice for notice in notices if notice not in result.get("reason", "")]
     result["procurement_state"] = procurement_state
     if procurement and result.get("kind") != "procurement":
         result["procurement"] = procurement
