@@ -85,7 +85,14 @@ def parse_excel(data, suffix):
                 continue
             p, s, q = [labels.index(k) for k in ("품명", "규격", "수량")]
             if "단가" in labels and "금액" in labels:
-                u, a, n, start = labels.index("단가"), labels.index("금액"), labels.index("비고") if "비고" in labels else labels.index("금액")+1, idx+2
+                u, a, n = labels.index("단가"), labels.index("금액"), labels.index("비고") if "비고" in labels else labels.index("금액")+1
+                start=idx+1
+                # Observed legacy XLS has an English header directly below the
+                # Korean header. A single-row XLSX header does not; keep its first item.
+                if start<len(rows):
+                    sub=[compact(v).upper() for v in rows[start]]
+                    if "DESCRIPTION" in sub and ("QUANTITY" in sub or "UNITPRICE" in sub):
+                        start+=1
             else:
                 sub = [compact(v) for v in rows[idx+1]] if idx+1<len(rows) else []
                 if "단가" not in sub or "공급가액" not in sub:
@@ -139,7 +146,9 @@ def parse_excel(data, suffix):
                     issues.append("금액란: "+source["amount"] if source["amount"] else "금액 미기재")
                 if price is None:
                     issues.append("단가 확인 필요")
-                item = {"id":len(items)+1,"sheet":name,"row":ri+1,"name":product,"spec":spec,"model":model,"quantity":qty,"unit":unit,"unit_price":price,"price_origin":origin,"amount":amount,"note":" ".join(x for x in [details,note] if x),"source":{**source, "details": details},"category":classify(product,spec,details),"issues":issues}
+                reuse=amount is None and price is None and any(compact(source[k])=="재사용" for k in ("amount","spec","note"))
+                state="reuse" if reuse else "mismatch" if any("불일치" in issue for issue in issues) else "amount_only" if amount is not None and (price is None or qty is None or not unit) else "blank" if amount is None else "complete"
+                item = {"id":len(items)+1,"sheet":name,"row":ri+1,"name":product,"spec":spec,"model":model,"quantity":qty,"unit":unit,"unit_price":price,"price_origin":origin,"amount":amount,"amount_state":state,"note":" ".join(x for x in [details,note] if x),"source":{**source, "details": details},"category":classify(product,spec,details),"issues":issues}
                 items.append(item);last=item
             break
     if not recognized:
@@ -152,3 +161,4 @@ def parse_excel(data, suffix):
     for value in [final,before]+[v for i in items for v in (i["unit_price"],i["amount"])]:
         if value is not None: candidates.append({"raw":str(value),"amount":value})
     return {"text":raw,"items":items,"amount_candidates":candidates,"summary":{"final_total":final,"before_rounding":before,"vat":vat,"item_sum":sum(i["amount"] or 0 for i in items)},"warnings":warnings}
+
