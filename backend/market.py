@@ -90,7 +90,12 @@ def make_query(item):
     name = re.sub(r"[()]", " ", name)
     name = re.sub(r"냉난방(?!기)", "냉난방기", name)
     name = re.sub(r"천장형(?=냉)", "천장형 ", name)
-    parts=[item.get("brand",""),name,item.get("model",""),item.get("spec","")]
+    query_name=name
+    if item["category"]=="제품" and not item.get("model") and ("실내기" in name or "실외기" in name):
+        component="실외기" if "실외기" in name else "실내기"
+        thermal="냉난방" if "냉난방" in name else "냉방" if "냉방" in name else ""
+        query_name=f"시스템 에어컨 {thermal} {component}"
+    parts=[item.get("brand",""),query_name,item.get("model",""),item.get("spec","")]
     if item["category"]=="시공":
         parts += [item.get("unit",""),"시공 단가"]
     elif item["category"]=="제품":
@@ -99,9 +104,12 @@ def make_query(item):
         parts += ["자재 단가", "-중고"]
     return " ".join(str(p).strip() for p in parts if p).strip()[:150]
 
-def compare_record(item, record):
+def compare_record(item, record, diagnostics=None):
     """Return a price only when one explicit price and matching context are visible.
     A single source still remains an indicative quote, not a verified market price."""
+    def rejected(reason):
+        if diagnostics is not None:diagnostics.append(reason)
+        return None
     title=str(record.get("title",""))
     snippet=str(record.get("snippet",""))
     full=title+" "+snippet
@@ -111,51 +119,51 @@ def compare_record(item, record):
     brand=normalized(item.get("brand",""))
     category=item["category"]
     nt=normalized(full)
-    if not full.strip() or not url_ok(record.get("url")): return None
+    if not full.strip() or not url_ok(record.get("url")): return rejected("출처 또는 설명 없음")
     # Brand and exact model, where present, must match; otherwise do not assume equivalence.
-    if brand and brand not in nt and not model: return None
-    if model and not any(normalized(token)==model for token in re.findall(r"[A-Za-z0-9][A-Za-z0-9-]{4,}",title)): return None
+    if brand and brand not in nt and not model: return rejected("제조사 확인 불가")
+    if model and not any(normalized(token)==model for token in re.findall(r"[A-Za-z0-9][A-Za-z0-9-]{4,}",title)): return rejected("동일 모델 확인 불가")
     sizes=_SIZE.findall(item["name"]+" "+item.get("spec",""))
-    if not model and any(normalized(n+u) not in nt for n,u in sizes): return None
+    if not model and any(normalized(n+u) not in nt for n,u in sizes): return rejected("용량 또는 규격 확인 불가")
     if not model:
         # Require a recognizable specific name rather than generic "air conditioner".
         names=[name]
         for word in ("공사","시공","시설","장비","냉난방","멀티형","멀티","시스템"):
             if word in name and len(name.replace(word,""))>=4: names.append(name.replace(word,""))
         names += [normalized(x) for x in re.findall(r"\(([^)]+)\)",item["name"]) if len(normalized(x))>=4]
-        if not any(len(n)>=3 and n in nt for n in names): return None
-        if spec and not sizes and len(spec)>=3 and spec not in nt: return None
-        if category=="제품" and not sizes: return None
+        if not any(len(n)>=3 and n in nt for n in names): return rejected("동일 품목명 확인 불가")
+        if spec and not sizes and len(spec)>=3 and spec not in nt: return rejected("동일 규격 확인 불가")
+        if category=="제품" and not sizes: return rejected("견적 모델·용량 정보 부족")
     if category=="제품":
-        if any(x in normalized(title) for x in ("호환","리모컨","필터","부품","수리","커버","패널단품")): return None
-        if any(x in nt for x in ("냉장고","냉동전용고","주방가전")): return None
-        if not model and "컨버터블" in name and "컨버터블" not in nt: return None
-        if "실내기" in name and "실외기" in normalized(title): return None
-        if "실외기" in name and "실내기" in normalized(title): return None
-        if not model and "실외기" in name and "실외기" not in nt: return None
-        if not model and "실내기" in name and "실내기" not in nt: return None
-        if not model and "냉난방" in name and not ("냉난방" in nt or "냉온풍" in nt or "온풍" in nt): return None
-        if "스탠드" not in name and "스탠드" in normalized(title): return None
-        if not model and "천장" in name and "천장" not in nt and "컨버터블" not in nt: return None
-        if any(x in nt for x in ("추가배관비","설치비포함","설치포함","중고","렌탈","월렌탈","실내외기세트","실내기실외기세트")): return None
-        if "기본설치비" in nt and "기본설치비별도" not in nt: return None
+        if any(x in normalized(title) for x in ("호환","리모컨","필터","부품","수리","커버","패널단품")): return rejected("제품 종류 또는 판매 조건 불일치")
+        if any(x in nt for x in ("냉장고","냉동전용고","주방가전")): return rejected("제품 종류 또는 판매 조건 불일치")
+        if not model and "컨버터블" in name and "컨버터블" not in nt: return rejected("제품 종류 또는 판매 조건 불일치")
+        if "실내기" in name and "실외기" in normalized(title): return rejected("제품 종류 또는 판매 조건 불일치")
+        if "실외기" in name and "실내기" in normalized(title): return rejected("제품 종류 또는 판매 조건 불일치")
+        if not model and "실외기" in name and "실외기" not in nt: return rejected("제품 종류 또는 판매 조건 불일치")
+        if not model and "실내기" in name and "실내기" not in nt: return rejected("제품 종류 또는 판매 조건 불일치")
+        if not model and "냉난방" in name and not ("냉난방" in nt or "냉온풍" in nt or "온풍" in nt): return rejected("제품 종류 또는 판매 조건 불일치")
+        if "스탠드" not in name and "스탠드" in normalized(title): return rejected("제품 종류 또는 판매 조건 불일치")
+        if not model and "천장" in name and "천장" not in nt and "컨버터블" not in nt: return rejected("제품 종류 또는 판매 조건 불일치")
+        if any(x in nt for x in ("추가배관비","설치비포함","설치포함","중고","렌탈","월렌탈","실내외기세트","실내기실외기세트")): return rejected("할부·묶음 판매 조건")
+        if "기본설치비" in nt and "기본설치비별도" not in nt: return rejected("제품 종류 또는 판매 조건 불일치")
     # Mixed table / long lists are not reliably attributable to one item.
     # Markdown tables often contain amounts without currency or a different row.
-    if "|" in snippet or re.search(r"\d+\s*~\s*\d+",snippet): return None
+    if "|" in snippet or re.search(r"\d+\s*~\s*\d+",snippet): return rejected("여러 품목 또는 가격 범위가 섞인 페이지")
     # Only a unique explicit KRW price; do not choose a random price from multiple offers.
     mentions=extract_price_mentions(full)
     values={p for p,_,_ in mentions}
-    if len(values)!=1: return None
+    if len(values)!=1: return rejected("판매가 없음 또는 복수 가격")
     value=next(iter(values))
     if category=="시공":
         unit=str(item.get("unit","")).strip().lower()
         unit_alias={"m":r"(?:/\s*m\b|m\s*당|미터\s*당|1\s*m\b|1\s*미터)","식":r"(?:1\s*식|건당|1\s*건|/\s*건)","대":r"(?:1\s*대|대당|/\s*대)","개":r"(?:1\s*개|개당|/\s*개)"}
-        if unit not in unit_alias or not re.search(unit_alias[unit],full,re.I): return None
-        if not re.search(r"시공|설치|공사|철거|배관|공임|시설",full): return None
+        if unit not in unit_alias or not re.search(unit_alias[unit],full,re.I): return rejected("시공 단위 확인 불가")
+        if not re.search(r"시공|설치|공사|철거|배관|공임|시설",full): return rejected("시공 조건 확인 불가")
     else:
-        if re.search(r"월\s*\d|할부|(?:\d+\s*(?:개입|개\s*세트|묶음))",full): return None
+        if re.search(r"월\s*\d|할부|(?:\d+\s*(?:개입|개\s*세트|묶음))",full): return rejected("할부·묶음 판매 조건")
         # Product/material price must be presented as a sale price, not an unrelated fee.
-        if not re.search(r"가격|판매|판매가|상품|구매|정가|할인가|최저가|단가|₩|쇼핑",full): return None
+        if not re.search(r"가격|판매|판매가|상품|구매|정가|할인가|최저가|단가|₩|쇼핑",full): return rejected("판매 단가 확인 불가")
     context=" ".join(snippet.split())
     return {"title":title or "검색 출처","url":record["url"],"price":value,"excerpt":context[:220],"model_match":bool(model)}
 
@@ -163,18 +171,38 @@ def estimate(item, payload):
     accepted=[]
     seen=set()
     leads=[]
+    reasons={}
     for record in payload.get("results",[]):
         if not url_ok(record.get("url")): continue
-        leads.append({"title":record.get("title") or "검색 출처","url":record["url"]})
-        candidate=compare_record(item,record)
-        if not candidate: continue
+        why=[]
+        candidate=compare_record(item,record,why)
+        lead={"title":record.get("title") or "검색 출처","url":record["url"]}
+        if not candidate:
+            reason=why[0] if why else "같은 판매 조건 확인 불가"
+            lead["reason"]=reason
+            reasons[reason]=reasons.get(reason,0)+1
+            # Only an unambiguous listing price for a related product is shown
+            # separately, never used in the representative price or difference.
+            text=str(record.get("title",""))+" "+str(record.get("snippet",""))
+            component=next((x for x in ("실내기","실외기","전열교환기") if x in item["name"]),None)
+            vals0=extract_krw(text)
+            if (item["category"]=="제품" and component and component in text and
+                reason in ("동일 모델 확인 불가","용량 또는 규격 확인 불가","동일 규격 확인 불가","동일 품목명 확인 불가","제조사 확인 불가")
+                and len(vals0)==1 and not re.search(r"중고|렌탈|설치비|호환|리모컨|필터|부품|세트|할부",text)):
+                lead["listing_price"]=vals0[0]
+            leads.append(lead)
+            continue
+        leads.append(lead)
         # At most one observation per independent domain.
         domain=(str(record.get("merchant","")).strip().lower() or urlparse(candidate["url"]).netloc.lower().removeprefix("www."))
         if domain in seen: continue
         seen.add(domain);accepted.append(candidate)
     vals=sorted(x["price"] for x in accepted)
     result={"status":"insufficient","query":payload.get("query",""),"searched_at":payload.get("searched_at"),"evidence":accepted,"leads":leads,"reference":None,"min":None,"max":None,"count":len(vals),"reason":"같은 품목·규격·단위의 가격 근거를 찾지 못했습니다."}
-    if not vals: return result
+    result["diagnostics"]=[{"reason":k,"count":v} for k,v in sorted(reasons.items(),key=lambda x:-x[1])]
+    if not vals:
+        result["reason"]=("검색 결과 "+str(len(leads))+"건 중 "+", ".join(f"{k} {v}건" for k,v in sorted(reasons.items(),key=lambda x:-x[1])[:3])+"으로 비교 단가를 정하지 않았습니다.") if reasons else "검색 결과가 없거나 유효한 판매처 주소가 없습니다."
+        return result
     if len(vals)>1 and vals[-1]/vals[0]>2:
         result["status"]="inconsistent";result["reason"]="검색 가격 편차가 커서 대표 단가를 정하지 않았습니다.";return result
     result.update(status="reference",reference=round(median(vals)),min=vals[0],max=vals[-1],reason="검색 공개 가격의 참고값이며 부가세·설치·배송 조건은 확인되지 않았습니다." if len(vals)>1 else "일치하는 공개 가격 1건입니다. 시장 시세로 확정할 수 없습니다.")
