@@ -29,7 +29,10 @@ def rows_from_payload(payload):
     response = payload.get("response", {})
     header = response.get("header", {})
     if str(header.get("resultCode","")) not in ("00","0","0000"):
-        raise RuntimeError("나라장터 조회 오류")
+        error = RuntimeError("나라장터 조회 오류")
+        code = str(header.get("resultCode",""))
+        error.result_code = code if re.fullmatch(r"\d{1,4}", code) else None
+        raise error
     body = response.get("body", {})
     records = body.get("items") or []
     if isinstance(records, dict): records=records.get("item", [])
@@ -51,7 +54,7 @@ def catalog(name):
                     "type":"json","inqryDiv":"1","prdctClsfcNoNm":name,
                     "rgstDtBgnDt":(today-timedelta(days=364)).strftime("%Y%m%d")+"0000",
                     "rgstDtEndDt":today.strftime("%Y%m%d")+"2359"}
-            r=httpx.get(BASE+"/"+ENDPOINT,params=params,timeout=10)
+            r=httpx.get(BASE+"/"+ENDPOINT,params=params,timeout=30)
             r.raise_for_status()
             batch,total=rows_from_payload(r.json())
             records.extend(batch)

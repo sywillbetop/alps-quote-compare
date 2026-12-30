@@ -113,6 +113,26 @@ class ProcurementTest(unittest.TestCase):
         r,total=rows_from_payload({"response":{"header":{"resultCode":"00"},"body":{"totalCount":1,"items":{"item":self.record}}}})
         self.assertEqual(total,1)
         self.assertEqual(r[0]["cntrctPrceAmt"],"735000")
+    def test_procurement_failure_is_logged_without_secrets(self):
+        import httpx
+        from procurement import rows_from_payload
+        url="https://apis.data.go.kr/x?serviceKey=SECRETKEY"
+        status_error=httpx.HTTPStatusError("fail "+url,request=httpx.Request("GET",url),response=httpx.Response(403))
+        try:
+            rows_from_payload({"response":{"header":{"resultCode":"30","resultMsg":"SECRETKEY"}}})
+        except RuntimeError as exc:
+            result_error=exc
+        cases=[(httpx.ReadTimeout("timeout "+url),"type=ReadTimeout status=None result=None"),
+               (status_error,"type=HTTPStatusError status=403 result=None"),
+               (result_error,"type=RuntimeError status=None result=30")]
+        env={"G2B_SERVICE_KEY":"SECRETKEY","SERPAPI_API_KEY":"","TAVILY_API_KEY":""}
+        for error,expected in cases:
+            with patch.dict(os.environ,env), patch("main.procurement_lookup",side_effect=error), self.assertLogs("uvicorn.error","WARNING") as logs:
+                r=TestClient(app).post("/api/market/compare",json=self.item).json()
+            output="\n".join(logs.output)
+            self.assertIn("market_provider_failure provider=g2b "+expected,output)
+            self.assertNotIn("SECRETKEY",output)
+            self.assertEqual(r["procurement_state"],"unavailable")
     def test_source_separation_and_priority(self):
         from market import estimate
         from procurement import estimate_procurement

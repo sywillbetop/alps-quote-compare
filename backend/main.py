@@ -125,6 +125,11 @@ def market_usage():
         row["configured"] = row["provider"] in enabled
     return result
 
+def log_procurement_failure(exc):
+    """Exception messages may contain the service key, so only fixed fields are logged."""
+    code = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+    logging.getLogger("uvicorn.error").warning("market_provider_failure provider=g2b type=%s status=%s result=%s", type(exc).__name__, code, getattr(exc, "result_code", None))
+
 def provider_error(provider, exc):
     """Classify upstream failures without logging keys, queries, URLs or raw response bodies."""
     name = {"tavily":"Tavily", "serpapi":"SerpApi"}.get(provider,"검색 서비스")
@@ -190,7 +195,8 @@ def compare_market(item: CompareItem):
         try:
             procurement = procurement_lookup(data)
             procurement_state = "matched" if procurement else "no_match"
-        except (httpx.HTTPError, ValueError, KeyError, RuntimeError):
+        except (httpx.HTTPError, ValueError, KeyError, RuntimeError) as exc:
+            log_procurement_failure(exc)
             procurement_state = "unavailable"
     # Shipping/installation contract prices must never enter the retail median.
     providers = configured()
