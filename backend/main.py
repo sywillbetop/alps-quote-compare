@@ -4,13 +4,15 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 import httpx
 from quote_parser import parse_excel
+from quote_export import ExportRequest, render_workbook
+from fastapi.responses import StreamingResponse
 from market import configured, search, make_query, estimate, benchmark
 from procurement import lookup as procurement_lookup
 import os
 from io import BytesIO
 import re
 
-app = FastAPI(title="Alps HVAC Quote Analyzer", version="0.5.0")
+app = FastAPI(title="Alps HVAC Quote Analyzer", version="0.6.0")
 app.add_middleware(
     CORSMiddleware, allow_origins=["*"], allow_credentials=False,
     allow_methods=["*"], allow_headers=["*"],
@@ -100,7 +102,7 @@ async def analyze_quote(file: UploadFile = File(...)):
 
 @app.get("/api/market/config")
 def market_config():
-    return {"providers": configured(), "procurement": bool(os.getenv("G2B_SERVICE_KEY")), "version": "0.5.0"}
+    return {"providers": configured(), "procurement": bool(os.getenv("G2B_SERVICE_KEY")), "version": "0.6.0"}
 
 class MarketRequest(BaseModel):
     query: str = Field(min_length=2, max_length=150)
@@ -169,3 +171,9 @@ def compare_market(item: CompareItem):
     if procurement and result.get("kind") != "procurement":
         result["procurement"] = procurement
     return result
+
+@app.post("/api/quotes/export")
+def export_quote(request: ExportRequest):
+    return StreamingResponse(render_workbook(request),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition":'attachment; filename="alps-quote.xlsx"'})
