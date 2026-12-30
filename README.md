@@ -69,3 +69,5 @@ Render의 기존 Environment에 아래 변수를 추가한다. API 키는 GitHub
 - Render 환경변수: `IP_ALERT_ENABLED=true`, `IP_ALERT_DAILY_LIMIT=20`, `EMAIL_PROVIDER=resend`, `EMAIL_FROM`, `EMAIL_TO`, `RESEND_API_KEY`. 실제 키와 메일 주소는 환경변수에만 저장한다. 도메인 없는 Resend 테스트 발신자 사용 시 Resend 가입 이메일로만 전송 가능하다.
 - 일일 알림 시도 상한 20건(한국 날짜 기준). 발송 설정 미완료 또는 상한 초과 시 PENDING이며 다음 동일 IP 요청에서 조건 충족 시 최초 알림을 한 번 발송한다. 발송 실패/불확실 상태는 자동 재발송하지 않으며 실패/대기 상태를 DB에서 확인한다. Resend 요청에는 IP별 중복 방지 키를 사용한다.
 - 감사 기록·메일 오류는 기존 견적 응답을 변경하지 않는다. 세부 접속 정보는 공개 API로 제공하지 않는다.
+
+- `IP_XFF_TRUST_MODE=render-rightmost`는 운영 Render 프록시의 XFF 덧붙임 동작을 실제 점검한 경우에만 설정한다. Cloudflare 연결 IP 헤더가 있는 경우 일치 확인은 항상 유지한다. 검증 실패의 로그에는 원본 IP/헤더가 아닌 제한된 진단 정보만 남긴다.
