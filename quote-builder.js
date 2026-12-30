@@ -42,6 +42,9 @@ function buildItems(floors,scope,brand,form){
 function calculateTotals(items,vat){
  let subtotal=0,missing=0;
  for(const i of items){
+  if(i.reuse)continue;
+  if(Number.isFinite(i.fixed_amount)&&i.fixed_amount>=0){subtotal+=i.fixed_amount;if(i.review)missing++;continue;}
+  if(i.review){missing++;continue;}
   if(i.quantity==null||i.unit_price==null||!Number.isFinite(i.quantity)||!Number.isFinite(i.unit_price)||i.quantity<=0||i.unit_price<0){missing++;continue;}
   subtotal+=Math.round(i.quantity*i.unit_price);
  }
