@@ -62,3 +62,10 @@ Render의 기존 Environment에 아래 변수를 추가한다. API 키는 GitHub
 - `/api/market/usage`에서 공급자별 일/월 호출량, 잔여 횟수 및 최근 호출 시각을 확인한다. UTC 기준이며 외부 요청 시도만 집계하고 캐시 적중은 제외한다. 앱 외부에서 사용한 API 호출은 포함되지 않는다.
 - `MARKET_DAILY_LIMIT`, `MARKET_MONTHLY_LIMIT`과 공급자별 `TAVILY_MONTHLY_LIMIT`, `SERPAPI_MONTHLY_LIMIT`, `G2B_MONTHLY_LIMIT` 중 더 낮은 한도를 적용한다.
 - DB 연결 실패 시 신규 외부 API 호출을 차단한다. DB 없이 실행하면 프로세스 메모리를 사용하며 재시작 시 초기화된다. 견적서나 고객 정보는 DB에 저장하지 않는다.
+
+## API 접속 기록 및 신규 IP 알림
+- `IP_LOG_ENABLED=true`: /api/ 요청(OPTIONS 제외)의 IP, UTC 시각, HTTP 메서드, 경로(쿼리 문자열 제외), 응답 코드를 `alps_access_log`에 저장한다. `/health`는 기록하지 않는다. X-Forwarded-For의 우측 신뢰 프록시 홉을 분석하고 Cloudflare CF-Connecting-IP와 일치하는 경우만 사용한다. 검증 실패 시 IP를 NULL로 기록하고 알림하지 않는다. IP는 사용자 인증 수단이 아니다.
+- `alps_access_ip`에 최초/최근 접속, 횟수, 알림 상태를 유지한다. 동시 요청에서도 DB 트랜잭션 및 고유 PK로 중복 알림을 방지한다. 상세 90일 보관은 요청 시 하루 한 번 정리하며, 서버 휴면 중에는 다음 요청 시 정리한다. 알려진 IP는 계속 보관한다.
+- Render 환경변수: `IP_ALERT_ENABLED=true`, `IP_ALERT_DAILY_LIMIT=20`, `EMAIL_PROVIDER=resend`, `EMAIL_FROM`, `EMAIL_TO`, `RESEND_API_KEY`. 실제 키와 메일 주소는 환경변수에만 저장한다. 도메인 없는 Resend 테스트 발신자 사용 시 Resend 가입 이메일로만 전송 가능하다.
+- 일일 알림 시도 상한 20건(한국 날짜 기준). 발송 설정 미완료 또는 상한 초과 시 PENDING이며 다음 동일 IP 요청에서 조건 충족 시 최초 알림을 한 번 발송한다. 발송 실패/불확실 상태는 자동 재발송하지 않으며 실패/대기 상태를 DB에서 확인한다. Resend 요청에는 IP별 중복 방지 키를 사용한다.
+- 감사 기록·메일 오류는 기존 견적 응답을 변경하지 않는다. 세부 접속 정보는 공개 API로 제공하지 않는다.
