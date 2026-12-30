@@ -115,7 +115,7 @@ button,.pill,select{min-height:52px;font-size:20px}
 <div class="row" style="margin-top:16px"><button id="retry" class="secondary">이 품목 다시 조사</button><button id="vaultHistory" class="secondary">과거 견적 단가</button><a id="web" target="_blank" rel="noopener noreferrer">직접 검색하기</a></div>
 <details style="margin-top:18px"><summary>직접 확인한 가격 입력 (선택)</summary><p class="muted">같은 제품·단위·세금·설치 조건으로 확인한 단가만 입력하세요.</p><label for="manualPrice" class="muted">확인한 단가(원)</label><input id="manualPrice" type="number" min="1" step="1"><label for="manualUrl" class="muted">가격 출처 URL</label><input id="manualUrl" type="url"><button id="manualSave" style="margin-top:12px">확인 가격 반영</button><p id="manualStatus" role="status"></p></details>
 </dialog>
-<script src="quote-import.js"></script><script src="quote-vault.js?v=1"></script><script>
+<script src="quote-import.js"></script><script src="quote-vault.js?v=2"></script><script>
 const $=id=>document.getElementById(id),fmt=v=>v==null?'—':Number(v).toLocaleString('ko-KR')+'원',num=v=>v==null?'—':Number(v).toLocaleString('ko-KR');
 let rows=[],results=new Map(),summary={},filename='',base='',providers=[],running=false,stopped=false,done=0,active=null,generation=0;
 function el(tag,text,cls){let n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n}
