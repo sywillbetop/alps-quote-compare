@@ -137,3 +137,19 @@ class ProcurementTest(unittest.TestCase):
         self.assertEqual(exact["reference"],650000)
         accessory=estimate(self.item,{"results":[dict(base,title="AM130BN4DBH1 실내기 호환 리모컨")]})
         self.assertIsNone(accessory["reference"])
+
+class ProviderErrorTests(unittest.TestCase):
+    def test_upstream_http_failure_reason_and_no_duplicate(self):
+        import httpx
+        item={"name":"천정형(4웨이)","spec":"해체및철거","unit":"대","category":"시공"}
+        for code, phrase in [(401,"인증 실패"),(403,"접근 권한"),(432,"서비스 이용 한도"),(429,"요청 한도"),(400,"요청 형식"),(503,"서버 장애")]:
+            req=httpx.Request("POST","https://example.com/?api_key=secret-test")
+            response=httpx.Response(code,request=req)
+            exc=httpx.HTTPStatusError("secret-test",request=req,response=response)
+            with self.subTest(code=code),patch.dict(os.environ,{"TAVILY_API_KEY":"test","SERPAPI_API_KEY":"","G2B_SERVICE_KEY":""}),patch("main.search",side_effect=exc),patch("main.benchmark",return_value=None):
+                r=TestClient(app).post("/api/market/compare",json=item).json()
+                self.assertEqual(r["status"],"error")
+                self.assertIn(phrase,r["reason"])
+                self.assertIn(f"HTTP {code}",r["reason"])
+                self.assertEqual(r["provider_notices"],[])
+                self.assertNotIn("secret-test",str(r))
