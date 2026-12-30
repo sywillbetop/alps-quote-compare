@@ -9,12 +9,14 @@ from quote_export import ExportRequest, render_workbook
 from fastapi.responses import StreamingResponse
 from market import configured, search, make_query, estimate, benchmark
 from usage_store import snapshot, storage_mode, UsageStorageError, UsageLimitError
+from ip_alert import AccessAuditMiddleware
 from procurement import lookup as procurement_lookup
 import os
 from io import BytesIO
 import re
 
 app = FastAPI(title="Alps HVAC Quote Analyzer", version="0.7.0")
+app.add_middleware(AccessAuditMiddleware)
 app.add_middleware(
     CORSMiddleware, allow_origins=["*"], allow_credentials=False,
     allow_methods=["*"], allow_headers=["*"],
