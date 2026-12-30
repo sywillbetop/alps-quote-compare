@@ -9,6 +9,61 @@
 #review input,#review select{min-width:70px;padding:8px;width:100%}#review td:first-child{min-width:190px}#review td:nth-child(2){min-width:160px}#reviewPreview{max-width:100%;max-height:420px;object-fit:contain;border:1px solid #d5e0e7}#reviewRaw{white-space:pre-wrap;max-height:250px;overflow:auto}#reviewError{color:#a13b19}#checks article{padding:16px;background:#fff6e5;color:#522f05;border-radius:12px;margin:12px 0;font-size:18px}
 #checks button{margin:6px 8px 0 0;white-space:normal;font-size:17px}
 #review td:nth-child(5){min-width:132px}
+
+/* Large, legible quote rows and clear source row numbers. */
+:root{font-size:20px;--muted:#43566a}
+.shell{max-width:1380px}
+h1{font-size:30px}h2{font-size:27px}
+.muted,#status,.disclaimer,details summary{font-size:18px}
+button,.pill,select{min-height:52px;font-size:20px}
+.primary{font-size:24px;min-height:68px}
+.drop strong{font-size:24px}.drop input{font-size:19px}
+#review th,#result th{font-size:19px;color:#233b50;white-space:normal}
+#review td,#result td{font-size:20px;padding:18px 12px;border-bottom:2px solid #cdd9e3}
+#review tbody tr:nth-child(even),#items tr:nth-child(even){background:#f1f5f9}
+#review td .spec,#result td .spec{font-size:18px;color:#43566a}
+#review input,#review select{font-size:20px;min-height:54px;border:1px solid #94a9bc;border-radius:7px;padding:10px 8px;background:white;color:#172b40}
+#review td:first-child{min-width:240px}
+#review td:nth-child(2){min-width:175px}
+#review td:nth-child(5){min-width:150px}
+#review td:nth-child(6){min-width:135px}
+#review .source-row,#result .source-row{display:inline-block;font-size:23px;font-weight:800;color:#173952;background:#dcebf6;padding:6px 12px;border-radius:7px;margin:0 0 10px;line-height:1.35}
+#review tr.needs-check{background:#fff5df!important;box-shadow:inset 5px 0 #b36107}
+#review tr.needs-check .source-row,#checks article .source-row{background:#ffe3af;color:#713800}
+#review .original-amount{font-weight:800;font-variant-numeric:tabular-nums;color:#1d4263;white-space:nowrap}
+#checks article{padding:22px;border:2px solid #c88225;font-size:22px;line-height:1.6}
+#checks article strong{display:block;font-size:24px;margin-bottom:8px}
+#checks button{font-size:22px;min-height:64px;margin:10px 0 0}
+#checks p,#reviewError{font-size:20px}
+#result .name{font-size:22px}
+#result td.money{font-size:23px}
+#result .badge{font-size:19px;white-space:normal}
+.metric .label,.metric .sub{font-size:18px}.metric .value{font-size:29px}
+#review .cell-label{display:none}
+@media(max-width:1200px){
+ #review .tablewrap{overflow:visible}
+ #review table,#review tbody{display:block;width:100%}
+ #review thead{display:none}
+ #review tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 18px;border:2px solid #b9c9d7;border-radius:12px;margin:14px 0;padding:20px;background:#fff}
+ #review td{display:block;width:100%;min-width:0!important;padding:0;border:0;text-align:left}
+ #review td:first-child,#review td:nth-child(2){grid-column:1/-1}
+ #review td:first-child{padding-bottom:10px;border-bottom:1px solid #cdd9e3}
+ #review .cell-label{display:block;font-size:18px;font-weight:700;color:#43566a;margin-bottom:5px}
+ #review td:last-child{text-align:right;align-self:end}
+ #review .original-amount{white-space:normal;overflow-wrap:anywhere;font-size:23px}
+}
+@media(max-width:760px){
+ h1{font-size:26px}h2{font-size:25px}
+ #review tr{padding:16px;gap:12px}
+ #review input,#review select{min-width:0;font-size:20px}
+ #review .source-row,#result .source-row{font-size:21px}
+ #result td{padding:0;border:0}
+ #result td:first-child{padding-bottom:12px;border-bottom:2px solid #cdd9e3}
+ #result td.money::before{font-size:18px}
+ #checks article{padding:16px;font-size:20px}
+ #checks button{font-size:20px}
+ #result .metric .value{font-size:25px}
+}
 </style></head>
 <body>
 <header><div class="shell"><div class="logo">ALPS HVAC</div><h1>알프스공조 견적 관리</h1><div class="row" style="margin-top:14px"><a href="estimate.html" style="background:#fff;color:#153952;padding:12px 18px;border-radius:8px;text-decoration:none;font-weight:700">+ 새 견적서 작성</a><span style="font-weight:700;color:#dce9f4">기존 견적 비교</span></div></div></header>
@@ -67,7 +122,7 @@ function cellMoney(label,v){let n=el('td',fmt(v),'money');n.dataset.label=label;
 function badge(r,m){if(!m)return el('span',running?'조사 중':'대기','badge neutral');if(found(m)){if(m.status==='benchmark'&&!m.same_unit)return el('span','단위 다름','badge neutral');let diff=getDiff(r,m);if(diff==null)return el('span','참고 가격','badge neutral');let delta=r.unit_price-m.reference;return el('span',delta===0?'우리 견적과 같음':'우리 견적 '+Math.abs(Math.round(diff*10)/10)+'% '+(delta>0?'높음':'낮음'),'badge '+(delta===0?'neutral':delta>0?'high':'good'))}let labels={insufficient:'가격 근거 부족',inconsistent:'가격 차이 큼',skipped:'단가 확인 필요',limited:'조회 한도 도달',error:'조회 실패',stopped:'미조사'};return el('span',labels[m.status]||'확인 필요','badge '+(m.status==='error'?'error':'neutral'))}
 function diffDetails(r,m){let div=el('div',undefined,'spec'),d=getDiff(r,m);if(d==null)return div;let delta=r.unit_price-m.reference;div.textContent=(m?.kind==='procurement'?'조달':m?.historic?'과거 자료':'공개 참고')+' 대표 '+fmt(m.reference)+' 대비 '+(delta>0?'+':delta<0?'−':'')+fmt(Math.abs(delta));if(m.status==='benchmark')div.append(el('div','조건 차이 확인 필요','spec'));return div}
 function priceText(m){if(!found(m))return '—';let v=m.min!=null&&m.min!==m.max?fmt(m.min)+' ~ '+fmt(m.max):fmt(m.reference);return v+(m.basis_unit?' / '+m.basis_unit:'')}
-function render(){metrics();let filter=$('filter').value;let list=rows.filter(r=>filter==='all'||(filter==='reference'?found(results.get(r.id)):!found(results.get(r.id))));$('items').replaceChildren();$('empty').hidden=list.length>0;for(let r of list){let m=results.get(r.id),tr=el('tr'),n=el('td');n.append(el('div',r.name,'name'),el('div',[r.spec,r.model,r.quantity!=null?num(r.quantity)+(r.unit||''):null].filter(Boolean).join(' · '),'spec'));tr.append(n,cellMoney('우리 견적 단가',r.unit_price),cellMoney('공개 판매·조달 단가',null));if(found(m)){let price=tr.lastChild;price.textContent=priceText(m);price.append(el('div',m.kind==='procurement'?'나라장터 계약가 · '+m.count+'개 품목':m.status==='manual'?'직접 확인':m.status==='benchmark'?(m.historic?'2022년 자료':m.evidence[0]?.title+(m.count>1?' 외 '+(m.count-1)+'곳':''))+' · 공개 기준':m.count+'개 출처 · 참고','spec'))}if(m?.procurement){tr.lastChild.append(el('div','조달: '+priceText(m.procurement),'name'),el('div','나라장터 계약가 · 별도 참고','spec'))}let b=el('td');b.append(badge(r,m));if(found(m))b.append(diffDetails(r,m));if(m?.procurement){b.append(el('div','조달가격 비교','spec'),badge(r,m.procurement),diffDetails(r,m.procurement))}tr.append(b);let detail=el('td');let button=el('button','상세 보기','pill');button.addEventListener('click',()=>openDetail(r));detail.append(button);tr.append(detail);$('items').append(tr)}}
+function render(){metrics();let filter=$('filter').value;let list=rows.filter(r=>filter==='all'||(filter==='reference'?found(results.get(r.id)):!found(results.get(r.id))));$('items').replaceChildren();$('empty').hidden=list.length>0;for(let r of list){let m=results.get(r.id),tr=el('tr'),n=el('td');n.append(el('div',sourceRow(r,rows.indexOf(r)),'source-row'),el('div',r.name,'name'),el('div',[r.spec,r.model,r.quantity!=null?num(r.quantity)+(r.unit||''):null].filter(Boolean).join(' · '),'spec'));tr.append(n,cellMoney('우리 견적 단가',r.unit_price),cellMoney('공개 판매·조달 단가',null));if(found(m)){let price=tr.lastChild;price.textContent=priceText(m);price.append(el('div',m.kind==='procurement'?'나라장터 계약가 · '+m.count+'개 품목':m.status==='manual'?'직접 확인':m.status==='benchmark'?(m.historic?'2022년 자료':m.evidence[0]?.title+(m.count>1?' 외 '+(m.count-1)+'곳':''))+' · 공개 기준':m.count+'개 출처 · 참고','spec'))}if(m?.procurement){tr.lastChild.append(el('div','조달: '+priceText(m.procurement),'name'),el('div','나라장터 계약가 · 별도 참고','spec'))}let b=el('td');b.append(badge(r,m));if(found(m))b.append(diffDetails(r,m));if(m?.procurement){b.append(el('div','조달가격 비교','spec'),badge(r,m.procurement),diffDetails(r,m.procurement))}tr.append(b);let detail=el('td');let button=el('button','상세 보기','pill');button.addEventListener('click',()=>openDetail(r));detail.append(button);tr.append(detail);$('items').append(tr)}}
 function updateProgress(){done=rows.filter(r=>results.has(r.id)).length;let pct=rows.length?Math.round(done/rows.length*100):100;$('bar').style.width=pct+'%';$('progressBar').setAttribute('aria-valuenow',String(pct));$('progressTitle').textContent=running?'시장가격 조사 중':stopped?'조사를 중지했어요':'시장가격 조사 완료';$('progressText').textContent=done+' / '+rows.length+'개 품목 확인 · '+countFound()+'개 가격 발견'+(running?' · 잠시만 기다려 주세요.':'');$('stop').hidden=!running;render()}
 async function compare(r){try{return await request('/api/market/compare',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload(r))})}catch(e){return {status:e.status===429?'limited':'error',reason:e.message,query:query(r),evidence:[],leads:[]}}}
 async function autoCompare(g){let groups=new Map();for(let r of rows){if(!comparable(r)){results.set(r.id,{status:'skipped',reason:'견적서에 비교 가능한 단가 또는 단위가 없습니다.',evidence:[],leads:[]});continue}let key=sameKey(r);if(!groups.has(key))groups.set(key,[]);groups.get(key).push(r)}let pending=[...groups.values()],limitReached=false;updateProgress();async function worker(){while(pending.length&&!stopped&&!limitReached&&g===generation){let group=pending.shift();let value=await compare(group[0]);if(g!==generation)return;for(let r of group)results.set(r.id,value);updateProgress()}}await Promise.all([worker(),worker(),worker()]);if(g!==generation)return;for(let group of pending)for(let r of group)results.set(r.id,{status:limitReached?'limited':'stopped',reason:limitReached?'오늘 또는 이번 달 조회 한도에 도달했습니다.':'조사가 중지되었습니다.',evidence:[],leads:[]});running=false;updateProgress();$('run').disabled=false;$('file').disabled=false;message('status',filename+' 분석 완료. 아래 결과를 확인하세요.','good')}
@@ -96,11 +151,11 @@ function showChecks(){
  const units=rows.filter(r=>r.autoUnit&&r.unit==='대').length;
  if(units)box.append(el('p','단위가 비어 있던 실내기·실외기 '+units+'개 품목에 ‘대’를 넣었어요.'));
  rows.forEach((r,i)=>{
-  const title=(r.sheet&&r.row?r.sheet+' '+r.row+'행':(i+1)+'번')+' · '+r.name;
+  const source=sourceRow(r,i);const title=source+' · '+r.name;
   if(r.price_origin==='bundle'&&r.quantity===1&&r.unit==='식'&&r.unit_price===r.amount)box.append(el('p',title+' — 원본에 금액만 있어 1식 '+fmt(r.amount)+'으로 넣었어요.'));
   if(!differs(r))return;
   const card=el('article'),total=Math.round(r.quantity*r.unit_price);
-  card.append(el('strong',title),el('div',r.quantity+r.unit+' × '+fmt(r.unit_price)+' = '+fmt(total)+' / 원본 금액 '+fmt(r.amount)));
+  card.append(el('span',source,'source-row'),el('strong',r.name),el('div',r.quantity+r.unit+' × '+fmt(r.unit_price)+' = '+fmt(total)+' / 원본 금액 '+fmt(r.amount)));
   function choice(label,act){
    const b=el('button',label,'primary');b.onclick=()=>{act();$('reviewError').textContent='';renderReview()};card.append(b);
   }
@@ -110,13 +165,14 @@ function showChecks(){
   box.append(card);
  });
 }
+function sourceRow(r,i){return r.row?'원본 '+(r.sheet?r.sheet+' ':'')+r.row+'행':(i+1)+'번 품목'}
 function renderReview(){
  showChecks();
  $('reviewRows').replaceChildren();rows.forEach((r,i)=>{
-  let tr=el('tr');
-  const field=(key,label,type='text')=>{let td=el('td'),x=el('input');x.type=type;x.setAttribute('aria-label',(i+1)+'번 '+label);x.value=r[key]??'';if(type==='number'){x.min='0';x.step='any'}x.oninput=()=>{r[key]=type==='number'?(x.value===''?null:x.valueAsNumber):x.value;if(['quantity','unit_price'].includes(key))r.useProduct=false;showChecks();if(key==='name')r.category=QuoteImport.category(x.value);$('reviewError').textContent='';};td.append(x);if(key==='name'&&r.issues?.length){const hints=r.issues.filter(t=>!t.includes('불일치'));if(hints.length)td.append(el('div',hints.join(' · '),'spec'))}if(key==='name'&&r.row)td.append(el('div',r.row+'행','spec'));tr.append(td);};
-  field('name','품목명');field('spec','규격');field('quantity','수량','number');field('unit','단위');field('unit_price','단가','number');tr.append(el('td',fmt(r.amount)));
-  let td=el('td'),select=el('select');for(let c of ['제품','자재','시공']){let o=el('option',c);o.value=c;select.append(o)}select.value=r.category||'자재';select.onchange=()=>r.category=select.value;td.append(select);tr.append(td);let del=el('td'),button=el('button','삭제','quiet');button.onclick=()=>{rows.splice(i,1);renderReview()};del.append(button);tr.append(del);$('reviewRows').append(tr)
+  let tr=el('tr');const highlight=()=>{tr.className=pending(r)?'needs-check':''};highlight();
+  const field=(key,label,type='text')=>{let td=el('td'),x=el('input');x.type=type;x.setAttribute('aria-label',(i+1)+'번 '+label);x.value=r[key]??'';if(type==='number'){x.min='0';x.step='any'}x.oninput=()=>{r[key]=type==='number'?(x.value===''?null:x.valueAsNumber):x.value;if(['quantity','unit_price'].includes(key))r.useProduct=false;highlight();showChecks();if(key==='name')r.category=QuoteImport.category(x.value);$('reviewError').textContent='';};if(key==='name')td.append(el('div',sourceRow(r,i),'source-row'));td.append(el('div',label,'cell-label'),x);if(key==='name'&&r.issues?.length){const hints=r.issues.filter(t=>!t.includes('불일치'));if(hints.length)td.append(el('div',hints.join(' · '),'spec'))}tr.append(td);};
+  field('name','품목명');field('spec','규격');field('quantity','수량','number');field('unit','단위');field('unit_price','단가(원)','number');let amountCell=el('td');amountCell.append(el('div','원본 금액','cell-label'),el('div',fmt(r.amount),'original-amount'));tr.append(amountCell);
+  let td=el('td'),select=el('select');for(let c of ['제품','자재','시공']){let o=el('option',c);o.value=c;select.append(o)}select.value=r.category||'자재';select.onchange=()=>r.category=select.value;td.append(el('div','분류','cell-label'),select);tr.append(td);let del=el('td'),button=el('button','삭제','quiet');button.onclick=()=>{rows.splice(i,1);renderReview()};del.append(button);tr.append(del);$('reviewRows').append(tr)
  });
 }
 function blankReview(){return {id:Date.now()+Math.random(),name:'',spec:'',model:'',quantity:null,unit:'',unit_price:null,category:'자재',note:'',issues:[]}}
