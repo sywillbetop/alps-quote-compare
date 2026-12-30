@@ -3,6 +3,7 @@ import hashlib
 import ipaddress
 import logging
 import os
+import secrets
 from datetime import datetime, timezone
 
 import httpx
@@ -35,34 +36,58 @@ def _ip(value):
     except (ValueError, AttributeError):
         return None
 
-def extract_ip(headers):
-    """Require XFF plus independent Cloudflare edge header corroboration.
+_DIAGNOSTIC_SALT = secrets.token_bytes(32)
+_diagnostic_count = 0
 
-    On the Render-managed public ingress, Cloudflare supplies CF-Connecting-IP.
-    A mismatch/missing header causes NULL logging and no alerts. This is an
-    audit signal, not identity verification or an access-control mechanism.
-    """
+def _candidate(headers):
     xff = [v.decode("latin1") for k,v in headers if k.lower()==b"x-forwarded-for"]
     cf = [v.decode("latin1") for k,v in headers if k.lower()==b"cf-connecting-ip"]
-    if not xff or len(cf)!=1 or sum(map(len,xff)) > 4096:
-        return None
-    edge_ip = _ip(cf[0])
-    if not edge_ip or not edge_ip.is_global:
-        return None
+    if not xff or sum(map(len,xff)) > 4096:
+        return None, None, len(xff), 0, len(cf)
     items = ",".join(xff).split(",")
+    edge_ip = _ip(cf[0]) if len(cf)==1 else None
     if len(items)>32:
-        return None
+        return None, edge_ip, len(xff), len(items), len(cf)
     for item in reversed(items):
         candidate = _ip(item)
         if candidate is None:
-            return None
-        if candidate == edge_ip:
-            return str(candidate)
+            break
+        if candidate == edge_ip and candidate.is_global:
+            return candidate, edge_ip, len(xff), len(items), len(cf)
         if any(candidate in net for net in _CF_NETWORKS):
             continue
-        # Do not search the attacker-controlled prefix for a convenient match.
+        return candidate if candidate.is_global else None, edge_ip, len(xff), len(items), len(cf)
+    return None, edge_ip, len(xff), len(items), len(cf)
+
+def extract_ip(headers):
+    """Use XFF from Render's verified managed edge, never caller prefix.
+
+    Strict default requires independent CF corroboration. The explicit
+    render-rightmost mode is only enabled after inspecting the deployed
+    ingress with spoofed XFF test headers; malformed/mismatched headers
+    fail closed. No IP is an authenticated user identity.
+    """
+    candidate, edge_ip, _, _, cf_count = _candidate(headers)
+    if candidate is None:
         return None
+    if cf_count:
+        return str(candidate) if cf_count==1 and candidate==edge_ip else None
+    if os.getenv("IP_XFF_TRUST_MODE")=="render-rightmost":
+        return str(candidate)
     return None
+
+def _diagnose(headers):
+    global _diagnostic_count
+    if _diagnostic_count >= 12:
+        return
+    _diagnostic_count += 1
+    candidate, edge_ip, fields, hops, cf_count = _candidate(headers)
+    # Salted per-process tag permits comparing test requests without storing
+    # raw headers, IPs, or stable hashes in the platform logs.
+    tag = hashlib.sha256(_DIAGNOSTIC_SALT+str(candidate).encode()).hexdigest()[:12] if candidate else "-"
+    logger.warning("IP ingress check fields=%s hops=%s cf=%s candidate=%s match=%s tag=%s",
+                   fields,hops,cf_count,bool(candidate),candidate==edge_ip and candidate is not None,tag)
+
 
 def _mail_config():
     if not _enabled("IP_ALERT_ENABLED") or os.getenv("EMAIL_PROVIDER","resend").lower()!="resend":
@@ -134,7 +159,10 @@ class AccessAuditMiddleware:
             or not path.startswith("/api/") or method=="OPTIONS"):
             return await self.app(scope, receive, send)
         accessed_at = datetime.now(timezone.utc)
-        ip = extract_ip(scope.get("headers", []))
+        headers = scope.get("headers", [])
+        ip = extract_ip(headers)
+        if ip is None:
+            _diagnose(headers)
         status = 500
         async def capture(message):
             nonlocal status
