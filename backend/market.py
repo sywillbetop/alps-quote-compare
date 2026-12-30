@@ -32,7 +32,7 @@ def search(query, provider):
     key=(provider,query)
     with _lock:
         hit=_cache.get(key)
-        if hit and now-hit[0]<300: return hit[1]
+        if hit and now-hit[0]<300: return {**hit[1],"cached":True}
     if not allowed(provider):
         raise UsageLimitError("검색 한도에 도달했습니다.")
     dropped={}
@@ -90,17 +90,23 @@ def sizes_in(text):
     alias = {"hp": "마력", "way": "웨이", "방향": "웨이"}
     return {(float(n), alias.get(u.lower(), u.lower())) for n, u in _SIZE.findall(text)}
 
-# Only pairs confirmed by model numbers in real quotes (AM072=15평, AM130=36평,
-# AM145=40평). There is no fixed ratio, so other sizes are not converted until confirmed.
-_KW_BY_PYEONG = {15: 7.2, 36: 13.0, 40: 14.5}
+# Confirmed by the owner and by model numbers in real quotes. There is no fixed ratio,
+# so other sizes are not converted. The first value is the default for that size.
+_KW_BY_PYEONG = {15: (6.0, 7.2), 36: (13.0,), 40: (14.5,)}
 _KW_TOLERANCE = 0.03
+ALTERNATE_KW_NOTICE = "15평을 7.2kW 상품으로 대조했습니다. 18평급일 수 있으니 모델명을 확인해 주세요."
 
 def matches_by_kilowatt(required, found):
-    """For a listing that states no 평: compare its cooling kW (the smallest one)."""
+    """For a listing that states no 평: "default", "alternate" or None from its cooling kW."""
     missing = required - found
     kilowatts = [n for n, u in found if u == "kw"]
-    if not kilowatts or any(u == "평" for _, u in found) or any(u != "평" for _, u in missing): return False
-    return all(n in _KW_BY_PYEONG and abs(min(kilowatts) - _KW_BY_PYEONG[n]) <= _KW_BY_PYEONG[n]*_KW_TOLERANCE for n, _ in missing)
+    if not kilowatts or any(u == "평" for _, u in found) or any(u != "평" for _, u in missing): return None
+    kind = "default"
+    for n, _ in missing:
+        near = [i for i, kw in enumerate(_KW_BY_PYEONG.get(n, ())) if abs(min(kilowatts) - kw) <= kw*_KW_TOLERANCE]
+        if not near: return None
+        if near[0]: kind = "alternate"
+    return kind
 
 def extract_price_mentions(s):
     values=[]
@@ -221,7 +227,7 @@ def compare_record(item, record, diagnostics=None):
         # Product/material price must be presented as a sale price, not an unrelated fee.
         if not re.search(r"가격|판매|판매가|상품|구매|정가|할인가|최저가|단가|₩|쇼핑",full): return rejected("판매 단가 확인 불가")
     context=("[kW 환산 일치] " if converted else "")+" ".join(snippet.split())
-    return {"title":title or "검색 출처","url":record["url"],"price":value,"excerpt":context[:220],"model_match":bool(model)}
+    return {"title":title or "검색 출처","url":record["url"],"price":value,"excerpt":context[:220],"model_match":bool(model),"alternate_kw":converted=="alternate"}
 
 _PARTS = ("분지관","리모컨","유연호스","배수펌프","받침대","풍향가이드","전열교환기")
 _NOT_FOR_SALE = r"중고|당근|번개장터|렌탈|약정|할부|월\d|\d+개월|호환|냉장고|세탁기|설치비포함|설치포함|rental"
@@ -292,8 +298,12 @@ def estimate(item, payload):
         leads.append(lead)
         # At most one observation per independent domain.
         domain=(str(record.get("merchant","")).strip().lower() or urlparse(candidate["url"]).netloc.lower().removeprefix("www."))
-        if domain in seen: continue
-        seen.add(domain);accepted.append(candidate)
+        if (domain,candidate["alternate_kw"]) in seen: continue
+        seen.add((domain,candidate["alternate_kw"]));accepted.append(candidate)
+    # The other capacity is used only when nothing matches the default one.
+    preferred=[x for x in accepted if not x["alternate_kw"]]
+    notice=None if preferred or not accepted else ALTERNATE_KW_NOTICE
+    accepted=preferred or accepted
     vals=sorted(x["price"] for x in accepted)
     result={"status":"insufficient","query":payload.get("query",""),"searched_at":payload.get("searched_at"),"evidence":accepted,"leads":leads,"reference":None,"min":None,"max":None,"count":len(vals),"reason":"같은 품목·규격·단위의 가격 근거를 찾지 못했습니다."}
     result["candidates"]=candidates(item,payload.get("results",[]))
@@ -304,6 +314,7 @@ def estimate(item, payload):
     if len(vals)>1 and vals[-1]/vals[0]>2:
         result["status"]="inconsistent";result["reason"]="검색 가격 편차가 커서 대표 단가를 정하지 않았습니다.";return result
     result.update(status="reference",reference=round(median(vals)),min=vals[0],max=vals[-1],reason="검색 공개 가격의 참고값이며 부가세·설치·배송 조건은 확인되지 않았습니다." if len(vals)>1 else "일치하는 공개 가격 1건입니다. 시장 시세로 확정할 수 없습니다.")
+    if notice:result.update(notice=notice,reason=notice+" "+result["reason"])
     return result
 
 # Publicly displayed benchmark prices checked 2026-12-29, not live search results.

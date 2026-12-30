@@ -8,7 +8,9 @@ const BRANDS={'삼성':/삼성|SAMSUNG|무풍|\bAM\d{3}[A-Z0-9]{5,}/i,'LG':/(?<!
 const brand=text=>Object.keys(BRANDS).find(b=>BRANDS[b].test(String(text??'')))||'';
 const UNIT=/실내기|실외기|에어컨|천[장정]형|(?:냉난방|냉방)\s*\(/, NOT_UNIT=/공사|공임|받침|가이드|펌프|시설|배관|호스|리모컨|리모콘|분지관|분기관/;
 const isUnit=name=>UNIT.test(String(name??''))&&!NOT_UNIT.test(String(name??''));
-const takesMaker=name=>isUnit(name)||/분지관|분기관|리모컨|리모콘|유연호스/.test(String(name??''));
+// A flexible hose is shared material: no maker is attached to it.
+const isShared=name=>/(유연|플렉시블|플렉서블|후렉시블|호렉시블|자바라)호스/.test(String(name??'').replace(/\s+/g,''));
+const takesMaker=name=>!isShared(name)&&(isUnit(name)||/분지관|분기관|리모컨|리모콘/.test(String(name??'')));
 // An equipment row whose maker is written nowhere: the user has to choose it.
 const needsMaker=r=>r.category==='제품'&&isUnit(r.name)&&!r.brand&&!brand([r.name,r.spec,r.model,r.note].join(' '));
 function category(name){return /공사|공임|철거|재설치|충전|시공|타공|설치비|설치공임|양중|운반/.test(name)?'시공':/실외기|실내기|냉난방기|에어컨|전열교환기|천[장정]형/.test(name)&&!/받침|호스|가이드/.test(name)?'제품':'자재';}
@@ -176,7 +178,7 @@ async function readFile(file,base,progress=()=>{}){
  if(!d.items?.length){const parsed=parseText(d.text);d.items=parsed.items;d.warnings=[...(d.warnings||[]),...parsed.warnings];}
  return d;
 }
-const api={brand,takesMaker,needsMaker,parseOCR,parseText,extractSite,recognizeImage,readFile,category,numeric,item,rowText,IMAGE_EXT,ACCEPT};
+const api={brand,takesMaker,isShared,needsMaker,parseOCR,parseText,extractSite,recognizeImage,readFile,category,numeric,item,rowText,IMAGE_EXT,ACCEPT};
 if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.QuoteImport=api;
 })(typeof window!=='undefined'?window:globalThis);
 

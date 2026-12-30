@@ -144,6 +144,9 @@ def estimate_procurement(item,records):
 
 def lookup(item):
     name=classification(item)
-    if not name or not os.getenv("G2B_SERVICE_KEY"):return None
-    if not item.get("model") and not dimensions(item.get("name","")+" "+item.get("spec","")):return None
+    if not os.getenv("G2B_SERVICE_KEY"):return None
+    skipped="분류 대상 아님" if not name else "용량 정보 부족" if not item.get("model") and not dimensions(item.get("name","")+" "+item.get("spec","")) else None
+    if skipped:
+        logging.getLogger("uvicorn.error").info("market_filter provider=g2b skipped=%s",skipped)
+        return None
     return estimate_procurement(item,catalog(name))

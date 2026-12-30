@@ -13,3 +13,6 @@ assert.equal(Q.needsMaker({category:'제품',name:'천정형(4웨이)',spec:'',n
 assert.equal(Q.needsMaker({category:'시공',name:'실외기시설공임',spec:'',note:''}),false);
 assert.equal(Q.takesMaker('시스템분지관'),true);assert.equal(Q.takesMaker('실외기받침대'),false);
 const B=require('../quote-builder');assert.equal(B.comparison(100,{reference:80,status:'benchmark',same_unit:true,other_brand:'LG'}).label,'타사(LG) 참고');
+assert.equal(Q.takesMaker('유선리모컨'),true);
+for(const hose of ['실내기유연호스','플렉시블 호스','후렉시블호스']){assert.equal(Q.takesMaker(hose),false,hose);assert.equal(Q.isShared(hose),true,hose)}
+assert.equal(Q.isShared('후렉시블배관공사'),false);

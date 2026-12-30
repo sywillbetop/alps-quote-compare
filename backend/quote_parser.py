@@ -3,7 +3,7 @@ from io import BytesIO
 from pathlib import Path
 import re
 from brands import makers_in
-from synonyms import is_unit
+from synonyms import canonical, is_unit
 import math
 
 def txt(v):
@@ -53,7 +53,8 @@ def classify(name, spec, note):
 
 # Makers are written in several places: the note column, the model number, a
 # product line name, or only the summary sheet ("삼성 ... 제품대").
-_PART = r"분지관|분기관|리모컨|리모콘|유연호스"
+# Maker-specific parts. A flexible hose is shared material and gets no maker.
+_PART = r"분지관|분기관|리모컨|리모콘"
 
 def assign_brands(items, visible):
     own = [makers_in(" ".join([i["name"], i["spec"], i["model"], i["note"]])) for i in items]
@@ -68,6 +69,7 @@ def assign_brands(items, visible):
     # Fall back to the other units only when the summary sheet says nothing.
     project = summary or units
     for i, found in zip(items, own):
+        if "유연호스" in canonical(compact(i["name"])): continue
         if len(found) == 1:
             i["brand"] = next(iter(found))
         elif not found and len(project) == 1 and (is_unit(i["name"]) or re.search(_PART, i["name"])):

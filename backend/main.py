@@ -126,13 +126,20 @@ def market_usage():
         row["configured"] = row["provider"] in enabled
     return result
 
+def log_request(data, path, result):
+    """One line per request, so a comparison that never searches is still visible."""
+    logging.getLogger("uvicorn.error").info("market_compare category=%s path=%s status=%s", data["category"], path, result.get("status"))
+
+def log_skipped(provider, reason):
+    logging.getLogger("uvicorn.error").info("market_filter provider=%s skipped=%s", provider, reason)
+
 def log_filter(provider, payload, outcome):
     """Counts and fixed reason labels only: never the query, titles or URLs."""
     usable=len(payload.get("results",[])); unmatched=sum(d["count"] for d in outcome.get("diagnostics",[]))
     dropped=payload.get("dropped",{}); rejected=unmatched+sum(dropped.values())
     reasons=",".join([f'{k}:{v}' for k,v in dropped.items()]+[f'{d["reason"]}:{d["count"]}' for d in outcome.get("diagnostics",[])])
-    logging.getLogger("uvicorn.error").info("market_filter provider=%s raw=%s usable=%d passed=%d rejected=%d reasons=%s",
-        provider, payload.get("raw_count",usable), usable, usable-unmatched, rejected, reasons or "-")
+    logging.getLogger("uvicorn.error").info("market_filter provider=%s raw=%s usable=%d passed=%d rejected=%d reasons=%s cached=%d",
+        provider, payload.get("raw_count",usable), usable, usable-unmatched, rejected, reasons or "-", bool(payload.get("cached")))
 
 def lump_sum(data):
     """'식' bundles a whole job, so no public unit price is comparable."""
@@ -207,8 +214,12 @@ def compare_market(item: CompareItem):
     data = item.model_dump()
     if data["category"] not in ("제품", "자재", "시공"):
         raise HTTPException(400, "지원하지 않는 품목 분류입니다.")
+    # A hose is a shared material: no maker is attached to it, whoever sent one.
+    if "유연호스" in canonical(data["name"].replace(" ","")): data["brand"] = ""
     lump = lump_sum(data)
-    if lump: return lump
+    if lump:
+        log_request(data, "lump", lump)
+        return lump
     fallback = benchmark(data)
     procurement = None
     procurement_state = "not_configured"
@@ -227,8 +238,10 @@ def compare_market(item: CompareItem):
     provider_details = []
     search_observations = []
     query = make_query(data)
+    path = "search"
     if fallback and not fallback["historic"] and data["category"] == "시공":
         result = fallback
+        path = "fixed"
     else:
         for provider in ordered:
             try:
@@ -237,13 +250,18 @@ def compare_market(item: CompareItem):
                 candidate = estimate(data, payload)
                 log_filter(provider, payload, candidate)
                 search_observations.append(candidate)
-                if result is None or candidate["status"] == "reference": result = candidate
-                if candidate["status"] == "reference": break
+                found = candidate["status"] == "reference"
+                if result is None or found and (not candidate.get("notice") or result["status"] != "reference"): result = candidate
+                # A match on the alternate capacity: the next source may have the default one.
+                if found and not candidate.get("notice"): break
             except UsageStorageError:
+                log_skipped(provider, "storage")
                 provider_failures.append("storage")
             except UsageLimitError:
+                log_skipped(provider, "limit")
                 provider_failures.append("limit")
             except (httpx.HTTPError, ValueError, KeyError, RuntimeError) as exc:
+                log_skipped(provider, "error")
                 provider_failures.append("provider")
                 provider_details.append(provider_error(provider, exc))
         if (not result or result["status"] != "reference") and fallback:
@@ -280,6 +298,7 @@ def compare_market(item: CompareItem):
     result["procurement_state"] = procurement_state
     if procurement and result.get("kind") != "procurement":
         result["procurement"] = procurement
+    log_request(data, path, result)
     return result
 
 @app.post("/api/quotes/export")
