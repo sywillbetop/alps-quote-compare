@@ -2,6 +2,8 @@
 from io import BytesIO
 from pathlib import Path
 import re
+from brands import makers_in
+from synonyms import is_unit
 import math
 
 def txt(v):
@@ -45,9 +47,31 @@ def classify(name, spec, note):
     s = compact(name + " " + spec + " " + note)
     if re.search(r"공사|공임|철거|재설치|이전시설|충전|시공|덕트시설|임대|대여|타공|시설$", s):
         return "시공"
-    if re.search(r"실외기|실내기|냉난방|냉방전용|전열교환기|중앙제어기", name) and not re.search(r"받침|호스|가이드", name):
+    if is_unit(name) or re.search(r"실외기|실내기|냉난방|냉방전용|전열교환기|중앙제어기", name) and not re.search(r"받침|호스|가이드", name):
         return "제품"
     return "자재"
+
+# Makers are written in several places: the note column, the model number, a
+# product line name, or only the summary sheet ("삼성 ... 제품대").
+_PART = r"분지관|분기관|리모컨|리모콘|유연호스"
+
+def assign_brands(items, visible):
+    own = [makers_in(" ".join([i["name"], i["spec"], i["model"], i["note"]])) for i in items]
+    summary = set()
+    for _, rows in visible:
+        for row in rows:
+            line = " ".join(txt(v) for v in row)
+            if "제품대" in compact(line): summary |= makers_in(line)
+    units = set()
+    for i, found in zip(items, own):
+        if is_unit(i["name"]): units |= found
+    # Fall back to the other units only when the summary sheet says nothing.
+    project = summary or units
+    for i, found in zip(items, own):
+        if len(found) == 1:
+            i["brand"] = next(iter(found))
+        elif not found and len(project) == 1 and (is_unit(i["name"]) or re.search(_PART, i["name"])):
+            i["brand"] = next(iter(project))
 
 def parse_excel(data, suffix):
     visible = list(sheets(data, suffix))
@@ -151,6 +175,7 @@ def parse_excel(data, suffix):
                 item = {"id":len(items)+1,"sheet":name,"row":ri+1,"name":product,"spec":spec,"model":model,"quantity":qty,"unit":unit,"unit_price":price,"price_origin":origin,"amount":amount,"amount_state":state,"note":" ".join(x for x in [details,note] if x),"source":{**source, "details": details},"category":classify(product,spec,details),"issues":issues}
                 items.append(item);last=item
             break
+    assign_brands(items, visible)
     if not recognized:
         warnings.append("지원하는 품목 헤더를 찾지 못했습니다. 원문으로 확인하세요.")
     if final is None:

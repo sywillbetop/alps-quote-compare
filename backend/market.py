@@ -6,6 +6,8 @@ import threading
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 import httpx
+from brands import makers_in
+from synonyms import canonical, is_unit
 
 # Public, unauthenticated API: restrict outbound requests; no paid overage by default.
 _lock = threading.Lock()
@@ -69,10 +71,27 @@ from statistics import median
 from urllib.parse import urlparse
 
 _PRICE = re.compile(r"(?<![\d.,])(?:₩\s*(?P<won_sign>[\d,]+)|(?P<man>\d{1,4}(?:\.\d+)?)\s*만\s*원|(?P<won>[\d,]+)\s*원)(?![\d.,])")
-_SIZE = re.compile(r"(\d+(?:\.\d+)?)\s*(평|마력|HP|CMH|KW|웨이|mm)", re.I)
-_BRANDS = ("삼성", "LG", "엘지", "캐리어", "위니아", "힘펠", "경동")
+_SIZE = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*(평|마력|HP|CMH|KW|웨이|way|방향|mm)", re.I)
 def normalized(s):
     return re.sub(r"[^가-힣a-z0-9.]","",str(s).lower().replace("천정","천장").replace("엘지","lg"))
+
+def sizes_in(text):
+    """Whole numbers with units, so that 8평 is not found inside 18평."""
+    text = re.sub(r"(?<=\d),(?=\d{3})", "", str(text))
+    alias = {"hp": "마력", "way": "웨이", "방향": "웨이"}
+    return {(float(n), alias.get(u.lower(), u.lower())) for n, u in _SIZE.findall(text)}
+
+# Only pairs confirmed by model numbers in real quotes (AM072=15평, AM130=36평,
+# AM145=40평). There is no fixed ratio, so other sizes are not converted until confirmed.
+_KW_BY_PYEONG = {15: 7.2, 36: 13.0, 40: 14.5}
+_KW_TOLERANCE = 0.03
+
+def matches_by_kilowatt(required, found):
+    """For a listing that states no 평: compare its cooling kW (the smallest one)."""
+    missing = required - found
+    kilowatts = [n for n, u in found if u == "kw"]
+    if not kilowatts or any(u == "평" for _, u in found) or any(u != "평" for _, u in missing): return False
+    return all(n in _KW_BY_PYEONG and abs(min(kilowatts) - _KW_BY_PYEONG[n]) <= _KW_BY_PYEONG[n]*_KW_TOLERANCE for n, _ in missing)
 
 def extract_price_mentions(s):
     values=[]
@@ -82,27 +101,37 @@ def extract_price_mentions(s):
             values.append((amount,m.start(),m.end()))
     return values
 
-def brand_hint(note):
-    return next(("LG" if b in ("LG","엘지") else b for b in _BRANDS if b.lower() in str(note).lower()),"")
+# Query forms chosen by comparing live results: long tails and "컨버터블" pulled in
+# unrelated goods, while a model number or product code found the exact listing.
+_PART_CODES = {("lg", "유선리모컨"): "PREMTB001"}
 
 def make_query(item):
+    model = str(item.get("model","")).strip()
+    if model: return model[:150]
+    brand = str(item.get("brand","")).strip()
+    spec = str(item.get("spec",""))
     name = str(item.get("name","")).replace("천정","천장")
-    name = re.sub(r"[()]", " ", name)
-    name = re.sub(r"냉난방(?!기)", "냉난방기", name)
-    name = re.sub(r"천장형(?=냉)", "천장형 ", name)
-    query_name=name
-    if item["category"]=="제품" and not item.get("model") and ("실내기" in name or "실외기" in name):
-        component="실외기" if "실외기" in name else "실내기"
-        thermal="냉난방" if "냉난방" in name else "냉방" if "냉방" in name else ""
-        query_name=f"시스템 에어컨 {thermal} {component}"
-    parts=[item.get("brand",""),query_name,item.get("model",""),item.get("spec","")]
+    words = name+" "+spec
     if item["category"]=="시공":
-        parts += [item.get("unit",""),"시공 단가"]
-    elif item["category"]=="제품":
-        parts += ["업소용 에어컨" if re.search(r"냉난방|냉방|실외기|실내기|컨버터블",name) else "", "판매 가격", "-중고", "-냉장고"]
+        parts = [brand, re.sub(r"[()]"," ",name), spec, item.get("unit",""), "시공 단가"]
+    elif item["category"]=="제품" and is_unit(name):
+        size = re.search(r"(?<![\d.])\d+(?:\.\d+)?\s*(?:평|마력|HP)", words, re.I)
+        way = re.search(r"([1-4])\s*(?:웨이|방향|way)", words, re.I)
+        thermal = "냉난방" if "냉난방" in name else "냉방" if "냉방" in name else ""
+        outdoor = "실외기" in name
+        multi = outdoor or bool(way) or any(x in name for x in ("멀티","시스템","실내기"))
+        if multi:
+            series = "DVM" if brand=="삼성" and not outdoor else "시스템 에어컨"
+            duct = "덕트" if "덕트" in words and not outdoor else ""
+            kind = [series, "" if series=="DVM" else thermal, duct, "실외기" if outdoor else "실내기"]
+        else:
+            shape = next((x for x in ("스탠드","벽걸이","덕트") if x in name), "천장형" if "천장" in name else "")
+            kind = [shape, thermal+"기" if thermal else "에어컨"]
+        parts = [brand, *kind, way[1]+"way" if way else "", size[0] if size else ""]
     else:
-        parts += ["자재 단가", "-중고"]
-    return " ".join(str(p).strip() for p in parts if p).strip()[:150]
+        code = _PART_CODES.get((brand.lower(), canonical(normalized(name))))
+        parts = [brand, re.sub(r"[()]"," ",name), code or "", spec]
+    return " ".join(str(p).strip() for p in parts if p and str(p).strip())[:150]
 
 def compare_record(item, record, diagnostics=None):
     """Return a price only when one explicit price and matching context are visible.
@@ -113,32 +142,48 @@ def compare_record(item, record, diagnostics=None):
     title=str(record.get("title",""))
     snippet=str(record.get("snippet",""))
     full=title+" "+snippet
-    name=normalized(item["name"])
+    name=canonical(normalized(item["name"]))
     spec=normalized(item.get("spec",""))
     model=normalized(item.get("model",""))
     brand=normalized(item.get("brand",""))
     category=item["category"]
-    nt=normalized(full)
+    nt=canonical(normalized(full))
     if not full.strip() or not url_ok(record.get("url")): return rejected("출처 또는 설명 없음")
     # Brand and exact model, where present, must match; otherwise do not assume equivalence.
-    if brand and brand not in nt and not model: return rejected("제조사 확인 불가")
+    if brand and not model and brand not in nt and not (makers_in(item.get("brand","")) & makers_in(full)): return rejected("제조사 확인 불가")
     if model and not any(normalized(token)==model for token in re.findall(r"[A-Za-z0-9][A-Za-z0-9-]{4,}",title)): return rejected("동일 모델 확인 불가")
     sizes=_SIZE.findall(item["name"]+" "+item.get("spec",""))
-    if not model and any(normalized(n+u) not in nt for n,u in sizes): return rejected("용량 또는 규격 확인 불가")
+    required, found = sizes_in(item["name"]+" "+item.get("spec","")), sizes_in(full)
+    converted = False
+    if not model and not required <= found:
+        indoor_unit = category=="제품" and "실외기" not in name and ("실내기" in name or is_unit(name))
+        converted = indoor_unit and matches_by_kilowatt(required, found)
+        if not converted: return rejected("용량 또는 규격 확인 불가")
+    # Sellers rarely repeat the quote's wording for indoor/outdoor units; the unit
+    # type, size, brand and heating mode are checked instead.
+    capacity = any(u.lower() in ("평","마력","hp") for _,u in sizes)
+    unit_product = category=="제품" and capacity and is_unit(name)
+    if unit_product and not model:
+        if any(x in name for x in ("멀티","시스템")) and not any(x in nt for x in ("멀티","시스템","dvm")): return rejected("동일 품목명 확인 불가")
+        if "냉방" in name and "냉난방" not in name and any(x in nt for x in ("냉난방","난방","온풍")): return rejected("제품 종류 또는 판매 조건 불일치")
     if not model:
         # Require a recognizable specific name rather than generic "air conditioner".
         names=[name]
         for word in ("공사","시공","시설","장비","냉난방","멀티형","멀티","시스템"):
             if word in name and len(name.replace(word,""))>=4: names.append(name.replace(word,""))
         names += [normalized(x) for x in re.findall(r"\(([^)]+)\)",item["name"]) if len(normalized(x))>=4]
-        if not any(len(n)>=3 and n in nt for n in names): return rejected("동일 품목명 확인 불가")
+        if not unit_product and not any(len(n)>=3 and n in nt for n in names): return rejected("동일 품목명 확인 불가")
         if spec and not sizes and len(spec)>=3 and spec not in nt: return rejected("동일 규격 확인 불가")
         if category=="제품" and not sizes: return rejected("견적 모델·용량 정보 부족")
+    code = _PART_CODES.get((brand, name))
+    if code and not model and code.lower() not in nt: return rejected("동일 모델 확인 불가")
+    if "분지관" in name and "덕트" not in name and any(x in nt for x in ("덕트","배수","pvc","수도")): return rejected("제품 종류 또는 판매 조건 불일치")
     if category=="제품":
         if any(x in normalized(title) for x in ("호환","리모컨","필터","부품","수리","커버","패널단품")): return rejected("제품 종류 또는 판매 조건 불일치")
         if any(x in nt for x in ("냉장고","냉동전용고","주방가전")): return rejected("제품 종류 또는 판매 조건 불일치")
         if not model and "컨버터블" in name and "컨버터블" not in nt: return rejected("제품 종류 또는 판매 조건 불일치")
-        if "실내기" in name and "실외기" in normalized(title): return rejected("제품 종류 또는 판매 조건 불일치")
+        outdoor_excluded=re.sub(r"실외기(?:설치비)?(?:별도|미포함|제외)","",normalized(title))
+        if "실내기" in name and "실외기" in outdoor_excluded: return rejected("제품 종류 또는 판매 조건 불일치")
         if "실외기" in name and "실내기" in normalized(title): return rejected("제품 종류 또는 판매 조건 불일치")
         if not model and "실외기" in name and "실외기" not in nt: return rejected("제품 종류 또는 판매 조건 불일치")
         if not model and "실내기" in name and "실내기" not in nt: return rejected("제품 종류 또는 판매 조건 불일치")
@@ -155,17 +200,60 @@ def compare_record(item, record, diagnostics=None):
     values={p for p,_,_ in mentions}
     if len(values)!=1: return rejected("판매가 없음 또는 복수 가격")
     value=next(iter(values))
+    if category=="제품" and is_unit(name) and (value < _UNIT_PRICE_FLOOR or re.search(r"약정|\d\s*년\s*/", full)):
+        return rejected("할부·묶음 판매 조건")
     if category=="시공":
         unit=str(item.get("unit","")).strip().lower()
         unit_alias={"m":r"(?:/\s*m\b|m\s*당|미터\s*당|1\s*m\b|1\s*미터)","식":r"(?:1\s*식|건당|1\s*건|/\s*건)","대":r"(?:1\s*대|대당|/\s*대)","개":r"(?:1\s*개|개당|/\s*개)"}
         if unit not in unit_alias or not re.search(unit_alias[unit],full,re.I): return rejected("시공 단위 확인 불가")
         if not re.search(r"시공|설치|공사|철거|배관|공임|시설",full): return rejected("시공 조건 확인 불가")
     else:
-        if re.search(r"월\s*\d|할부|(?:\d+\s*(?:개입|개\s*세트|묶음))",full): return rejected("할부·묶음 판매 조건")
+        if re.search(r"월\s*\d|할부|약정|\d+\s*개월|(?:\d+\s*(?:개입|개\s*세트|묶음))",full): return rejected("할부·묶음 판매 조건")
         # Product/material price must be presented as a sale price, not an unrelated fee.
         if not re.search(r"가격|판매|판매가|상품|구매|정가|할인가|최저가|단가|₩|쇼핑",full): return rejected("판매 단가 확인 불가")
-    context=" ".join(snippet.split())
+    context=("[kW 환산 일치] " if converted else "")+" ".join(snippet.split())
     return {"title":title or "검색 출처","url":record["url"],"price":value,"excerpt":context[:220],"model_match":bool(model)}
+
+_PARTS = ("분지관","리모컨","유연호스","배수펌프","받침대","풍향가이드","전열교환기")
+_NOT_FOR_SALE = r"중고|당근|번개장터|렌탈|약정|할부|월\d|\d+개월|호환|냉장고|세탁기|설치비포함|설치포함|rental"
+# No ceiling or outdoor unit sells for less; a smaller figure is a monthly fee.
+_UNIT_PRICE_FLOOR = 300_000
+_MODEL = re.compile(r"(?<![A-Za-z0-9])(?=[A-Z0-9-]*\d)[A-Z]{2,}[A-Z0-9-]{4,}(?![A-Za-z0-9])")
+
+def candidates(item, records):
+    """Related sale listings for the user to pick from. They never enter a price by themselves."""
+    if item["category"] == "시공": return []
+    name = canonical(normalized(item["name"]))
+    part = next((w for w in _PARTS if w in name), None)
+    required = sizes_in(item["name"]+" "+item.get("spec",""))
+    capacity = {s for s in required if s[1] in ("평","마력")}
+    wanted = makers_in(item.get("brand",""))
+    found, seen = [], set()
+    for record in records:
+        url, title = record.get("url"), str(record.get("title",""))
+        full = title+" "+str(record.get("snippet",""))
+        text, head = canonical(normalized(full)), canonical(normalized(title))
+        if not url_ok(url) or url in seen or re.search(_NOT_FOR_SALE, text) or re.search(r"\d\s*년\s*/", full): continue
+        makers = makers_in(full)
+        if wanted and not wanted & makers: continue
+        if part:
+            if part not in head: continue
+            if part=="리모컨" and (re.search(r"tv|티비|벽걸이|만능", head) or ("유선" in name and "유선" not in head)): continue
+        elif is_unit(name):
+            if not re.search(r"에어컨|냉난방|냉방|실내기|실외기", head) or re.search(r"리모컨|필터|커버|부품", head): continue
+            if any(x in head and x not in name for x in ("벽걸이","스탠드","투인원","2in1","콤보")): continue
+            if "실외기" in name and not re.search(r"실외기(?!설치|포함|별도|미포함)", head): continue
+            ways = {n for n,u in required if u=="웨이"}
+            listed = {n for n,u in sizes_in(title) if u=="웨이"}
+            if ways and listed and not ways & listed: continue
+        elif name not in head: continue
+        prices = {p for p,_,_ in extract_price_mentions(full)}
+        if len(prices) != 1 or (is_unit(name) and not part and min(prices) < _UNIT_PRICE_FLOOR): continue
+        seen.add(url)
+        model = _MODEL.search(title)
+        found.append({"title":title,"url":url,"price":prices.pop(),"brand":next(iter(sorted(makers)),""),
+                      "model":model[0] if model else "","size_match":bool(capacity) and capacity <= sizes_in(full)})
+    return sorted(found, key=lambda c: not c["size_match"])[:5]
 
 def estimate(item, payload):
     accepted=[]
@@ -199,6 +287,7 @@ def estimate(item, payload):
         seen.add(domain);accepted.append(candidate)
     vals=sorted(x["price"] for x in accepted)
     result={"status":"insufficient","query":payload.get("query",""),"searched_at":payload.get("searched_at"),"evidence":accepted,"leads":leads,"reference":None,"min":None,"max":None,"count":len(vals),"reason":"같은 품목·규격·단위의 가격 근거를 찾지 못했습니다."}
+    result["candidates"]=candidates(item,payload.get("results",[]))
     result["diagnostics"]=[{"reason":k,"count":v} for k,v in sorted(reasons.items(),key=lambda x:-x[1])]
     if not vals:
         result["reason"]=("검색 결과 "+str(len(leads))+"건 중 "+", ".join(f"{k} {v}건" for k,v in sorted(reasons.items(),key=lambda x:-x[1])[:3])+"으로 비교 단가를 정하지 않았습니다.") if reasons else "검색 결과가 없거나 유효한 판매처 주소가 없습니다."
@@ -222,12 +311,13 @@ LG2022 = "https://www.lge.co.kr/kr/ebook/2022/january/jo/catImage/34/20220101_ca
 
 def benchmark(item):
     from statistics import median
-    n=normalized(item["name"]); spec=normalized(item.get("spec","")); model=normalized(item.get("model","")); brand=normalized(item.get("brand",""))
+    n=canonical(normalized(item["name"])); spec=normalized(item.get("spec","")); model=normalized(item.get("model","")); brand=normalized(item.get("brand",""))
     unit=str(item.get("unit","")).strip().lower()
     data=[]
     def add(price, title, url, excerpt):
         data.append(dict(price=price,title=title,url=url,excerpt=excerpt))
     ref_unit=""; scope=""; historic=False
+    other_brand=None  # set when only another maker's part price is available
     if item["category"]=="제품" and ("천장" in n or "컨버터블" in n) and "냉난방" in n and "23평" in (n+spec) and brand in ("lg","") and model in ("","vw0830m2s"):
         ref_unit="대";scope="LG VW0830M2S 23평 노출천장형, 제품만(설치 별도). 견적 모델·배송·부가세 조건 확인 필요."
         add(1660000,"에어컨파크",PARK,"VW0830M2S 판매가격, 설치 공사비 및 동배관 자재 별도")
@@ -245,11 +335,11 @@ def benchmark(item):
         ref_unit="개";scope="실외기 바람막이/가이드 공개 추가설치 단가. 규격과 제작 여부에 따라 다름."
         add(40000,"삼성 추가설치비",SAMSUNG,"바람막이")
         add(150000,"삼성 추가설치비",SAMSUNG,"맞춤형 에어가이드")
-    elif "유선리모컨" in n and brand in ("","lg"):
+    elif "유선리모컨" in n:
         ref_unit="개";scope="LG PREMTB001 유선리모컨 공개 판매 가격(호환 모델 및 배송 조건 확인)."
         add(60000,"옥션 콘샵","https://stores.auction.co.kr/korn0213","PREMTB001")
         add(165800,"창고스토리","https://xn--299as6v12g0kkcxg.com/product/detail.html?product_no=16935","PREMTB001")
-    elif "냉매배관" in n or ("배관공사" in n and "드레인" not in n):
+    elif "냉매배관" in n or ("배관공사" in n and not any(x in n for x in ("드레인","후렉시블","플렉시블","덕트"))):
         ref_unit="m";scope="추가 냉매 동배관 시공 단가. 관경·보온·전선 포함 범위 및 주배관/가지배관에 따라 다름."
         for v,s in [(20000,"6.35+9.52"),(26000,"9.52+15.88")]:add(v,"삼성 추가설치비",SAMSUNG,s+"mm 배관 1m")
         add(25000,"사계절에어컨",FOUR,"중대형 냉난방 40평 이하 배관 1m")
@@ -277,24 +367,26 @@ def benchmark(item):
         add(70000,"삼성 추가설치비",SAMSUNG,"배수펌프 추가설치 최저 규격")
         add(130000,"삼성 추가설치비",SAMSUNG,"배수펌프 추가설치 상위 규격")
         add(100000,"사계절에어컨",FOUR,"6m 배수펌프(호스 포함)")
-    elif ("분지관" in n or "분기관" in n) and "덕트" not in n and brand in ("","lg"):
+    elif ("분지관" in n or "분기관" in n) and "덕트" not in n:
         ref_unit="개";scope="LG Y분지관 자재 판매가. 호환 모델·관경별 가격 차이 및 배송비 별도."
         add(62000,"대성냉동부품",DSR,"PBL-1601H2")
         add(115000,"대성냉동부품",DSR,"PBL-7001H2")
-    elif ("유선리모컨" in n or "무선리모컨" in n) and brand in ("","lg"):
+    elif "유선리모컨" in n or "무선리모컨" in n:
         ref_unit="개"; historic=True;scope="LG 2022년 조달 카탈로그 단가(과거 자료). 현재 판매가 및 호환성을 확인해야 함."
         if "무선" in n:add(25000,"LG 2022년 조달 카탈로그",LG2022,"PWLSSA1PH")
         else:
             add(48500,"LG 2022년 조달 카탈로그",LG2022,"PREMTB0P1")
             add(70000,"LG 2022년 조달 카탈로그",LG2022,"PREMTB1P0")
-    elif "시설공임" in n or "설치공임" in n:
+    elif "설치공임" in n and "철거" not in n:
         ref_unit="대";scope="23평 천장형 기본 시공 패키지 참고(드레인·배송·진공·가스 포함, 배관 별도). 멀티/대형 현장 공임과 직접 비교 불가."
         add(400000,"경성에어컨",KS,"23평 천장형 기본 시공비")
     else:return None
+    if brand not in ("","lg") and ("리모컨" in n or "분지관" in n):
+        other_brand="LG"; scope="타사(LG) 참고 · "+scope
     vals=[x["price"] for x in data]
     same_unit=unit==ref_unit or (unit in ("대","개") and ref_unit in ("개","대")) or (unit in ("set","조","세트") and ref_unit=="세트")
     # Only the known product model is a close comparison. Other published price lists
     # are related benchmarks, never claims about actual bid competitiveness.
     close=bool(model in ("vw0830m2s","am300axvghh1") and same_unit and item["category"]=="제품")
-    return dict(status="benchmark",reference=round(median(vals)),min=min(vals),max=max(vals),count=len({x["url"] for x in data}),evidence=data,leads=[],basis_unit=ref_unit,same_unit=same_unit,close=close,historic=historic,checked_at=BENCHMARK_DATE,reason=scope,query=make_query(item))
+    return dict(status="benchmark",reference=round(median(vals)),min=min(vals),max=max(vals),count=len({x["url"] for x in data}),evidence=data,leads=[],basis_unit=ref_unit,same_unit=same_unit,close=close,historic=historic,checked_at=BENCHMARK_DATE,reason=scope,query=make_query(item),other_brand=other_brand)
 

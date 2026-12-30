@@ -13,7 +13,7 @@ class Element{
  get valueAsNumber(){return this.value===''?NaN:Number(this.value)}
 }
 const elements={},document={createElement:tag=>new Element(tag),getElementById:id=>elements[id]??=new Element('div')};
-const QuoteImport={category:()=>'시공'};
+const QuoteImport={...require('../quote-import'),category:()=>'시공'};
 const script=[...fs.readFileSync(path.join(__dirname,'../index.html'),'utf8').matchAll(/<script>([\s\S]*?)<\/script>/g)].at(-1)[1];
 const fixture=[
  {id:1,name:'냉매배관공사',quantity:20,unit:'M',unit_price:null,amount:null,source:{quantity:'20',unit:'M',unit_price:'',amount:'재사용'},row:25,sheet:'Sheet1'},
@@ -40,3 +40,9 @@ assert.equal(excludedResult(rows[0]).status,'excluded');
 console.log('Quote exception choices passed');
 `);
 run(document,QuoteImport,fixture,assert);
+new Function('document','QuoteImport','assert',script+`
+rows=[{id:1,name:'천정형(4웨이)',category:'제품',note:'',quantity:1,unit:'대',unit_price:1,amount:1}];renderReview();
+assert.equal($('makerBox').hidden,false);
+$('maker').value='';$('confirmReview').onclick();assert($('reviewError').textContent.includes('제조사'));
+rows=[{id:1,name:'천정형(4웨이)',category:'제품',note:'삼성',quantity:1,unit:'대',unit_price:1,amount:1}];renderReview();assert.equal($('makerBox').hidden,true);
+`)(document,QuoteImport,assert);

@@ -3,7 +3,15 @@
 'use strict';
 const trim=x=>String(x??'').trim(), flat=x=>trim(x).replace(/\s+/g,'');
 const numeric=x=>{let s=trim(x).replace(/,/g,'').replace(/[₩원]/g,'').trim();return /^\d+(?:\.\d+)?$/.test(s)&&Number.isFinite(Number(s))?Number(s):null;};
-function category(name){return /공사|공임|철거|재설치|충전|시공|타공|설치비|설치공임|양중|운반/.test(name)?'시공':/실외기|실내기|냉난방기|에어컨|전열교환기/.test(name)&&!/받침|호스|가이드/.test(name)?'제품':'자재';}
+// Same list as backend/brands.py; update both together.
+const BRANDS={'삼성':/삼성|SAMSUNG|무풍|\bAM\d{3}[A-Z0-9]{5,}/i,'LG':/(?<![A-Z])LG(?![A-Z])|엘지|휘센/i,'캐리어':/캐리어|CARRIER|오텍/i,'위니아':/위니아|WINIA/i,'센추리':/센추리|CENTURY/i,'귀뚜라미':/귀뚜라미/,'다이킨':/다이킨|DAIKIN/i,'미쓰비시':/미쓰비시|MITSUBISHI/i,'파나소닉':/파나소닉|PANASONIC/i,'하이어':/하이어|HAIER/i,'경동':/경동|나비엔/,'힘펠':/힘펠/,'하츠':/하츠/,'린나이':/린나이/};
+const brand=text=>Object.keys(BRANDS).find(b=>BRANDS[b].test(String(text??'')))||'';
+const UNIT=/실내기|실외기|에어컨|천[장정]형|(?:냉난방|냉방)\s*\(/, NOT_UNIT=/공사|공임|받침|가이드|펌프|시설|배관|호스|리모컨|리모콘|분지관|분기관/;
+const isUnit=name=>UNIT.test(String(name??''))&&!NOT_UNIT.test(String(name??''));
+const takesMaker=name=>isUnit(name)||/분지관|분기관|리모컨|리모콘|유연호스/.test(String(name??''));
+// An equipment row whose maker is written nowhere: the user has to choose it.
+const needsMaker=r=>r.category==='제품'&&isUnit(r.name)&&!r.brand&&!brand([r.name,r.spec,r.model,r.note].join(' '));
+function category(name){return /공사|공임|철거|재설치|충전|시공|타공|설치비|설치공임|양중|운반/.test(name)?'시공':/실외기|실내기|냉난방기|에어컨|전열교환기|천[장정]형/.test(name)&&!/받침|호스|가이드/.test(name)?'제품':'자재';}
 function item(name,spec,qty,unit,price,amount,model=''){
  const issues=[];
  if(qty==null||qty<=0)issues.push('수량 확인');
@@ -168,7 +176,7 @@ async function readFile(file,base,progress=()=>{}){
  if(!d.items?.length){const parsed=parseText(d.text);d.items=parsed.items;d.warnings=[...(d.warnings||[]),...parsed.warnings];}
  return d;
 }
-const api={parseOCR,parseText,extractSite,recognizeImage,readFile,category,numeric,item,rowText,IMAGE_EXT,ACCEPT};
+const api={brand,takesMaker,needsMaker,parseOCR,parseText,extractSite,recognizeImage,readFile,category,numeric,item,rowText,IMAGE_EXT,ACCEPT};
 if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.QuoteImport=api;
 })(typeof window!=='undefined'?window:globalThis);
 

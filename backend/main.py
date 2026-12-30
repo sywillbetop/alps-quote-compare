@@ -211,7 +211,7 @@ def compare_market(item: CompareItem):
     else:
         for provider in ordered:
             try:
-                q = (data["model"]+" 판매 가격") if provider == "serpapi" and data["model"] else query
+                q = query + " 가격" if provider == "tavily" and data["category"] != "시공" else query
                 candidate = estimate(data, search(q, provider))
                 search_observations.append(candidate)
                 if result is None or candidate["status"] == "reference": result = candidate
@@ -244,6 +244,12 @@ def compare_market(item: CompareItem):
             result["rejected_leads"]=list(combined.values())[:20]
             if not result.get("leads"):
                 result["leads"]=list(combined.values())[:20]
+    if search_observations:
+        merged={}
+        for observation in search_observations:
+            for card in observation.get("candidates",[]):
+                merged.setdefault(card["url"],card)
+        result["candidates"]=sorted(merged.values(),key=lambda c:not c["size_match"])[:5]
     if provider_failures:
         labels={"storage":"API 사용량 DB 연결 실패","limit":"API 호출 한도 도달"}
         notices = list(dict.fromkeys([labels[x] for x in provider_failures if x in labels] + provider_details))

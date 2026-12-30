@@ -306,7 +306,7 @@ def get_quote(quote_id:str):
     except Exception:raise _db_error() from None
 
 @router.post("/history",dependencies=[Depends(authorize)])
-def history(identity:PriceIdentity):
+def history(identity:PriceIdentity,kind:Literal["estimate"]|None=None):
     key=match_key(identity)
     if not key:return {"quotes":[],"reason":"단위와 품목 규격 또는 모델을 확인해 주세요."}
     try:
@@ -315,6 +315,8 @@ def history(identity:PriceIdentity):
             conn.execute("SET LOCAL statement_timeout = '5s'")
             rows=conn.execute("""SELECT q.title,q.created_at,i.unit_price,i.manual_price,i.manual_url
                     FROM alps_quote_item i JOIN alps_quote q ON q.id=i.quote_id
-                    WHERE i.match_key=%s ORDER BY q.created_at DESC,i.row_number LIMIT 20""",(key,)).fetchall()
-        return {"quotes":[dict(zip(("title","created_at","unit_price","manual_price","manual_url"),r)) for r in rows],"reason":"동일 모델 또는 동일 품목·규격·단위의 저장된 견적이며 실제 시장 시세가 아닙니다."}
+                    WHERE i.match_key=%s"""+(" AND q.kind=%s" if kind else "")+""" ORDER BY q.created_at DESC,i.row_number LIMIT 20""",(key,kind) if kind else (key,)).fetchall()
+        result={"quotes":[dict(zip(("title","created_at","unit_price","manual_price","manual_url"),r)) for r in rows],"reason":"동일 모델 또는 동일 품목·규격·단위의 "+("직접 작성한" if kind else "저장된")+" 견적이며 실제 시장 시세가 아닙니다."}
+        if kind:result["kind"]=kind
+        return result
     except Exception:raise _db_error() from None
