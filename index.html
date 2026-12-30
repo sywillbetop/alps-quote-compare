@@ -75,6 +75,7 @@ button,.pill,select{min-height:52px;font-size:20px}
 #checks .exception-form p,#checks .exception-form button{grid-column:1/-1}
 #review tr.excluded-row{background:#e8f2ec!important}
 @media(max-width:760px){#checks .exception-form{grid-template-columns:1fr}}
+#progressBox{scroll-margin-top:24px}
 </style></head>
 <body>
 <header><div class="shell"><div class="logo">ALPS HVAC</div><h1>알프스공조 견적 관리</h1><div class="row" style="margin-top:14px"><a href="estimate.html" style="background:#fff;color:#153952;padding:12px 18px;border-radius:8px;text-decoration:none;font-weight:700">+ 새 견적서 작성</a><span style="font-weight:700;color:#dce9f4">기존 견적 비교</span></div></div></header>
@@ -240,6 +241,7 @@ function blankReview(){let r={id:Date.now()+Math.random(),name:'',spec:'',model:
 $('addReview').onclick=()=>{rows.push(blankReview());renderReview()};
 async function startComparison(g){
  $('review').hidden=true;$('result').hidden=false;$('filter').value='all';running=true;rows.filter(r=>r.excluded).forEach(r=>results.set(r.id,excludedResult(r)));updateProgress();
+ requestAnimationFrame(()=>{if(g===generation&&!$('result').hidden)$('progressBox').scrollIntoView({block:'start',behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'})});
  if(!rows.length){running=false;updateProgress();return message('status','품목을 읽지 못했습니다. 원본을 확인해 주세요.','error')}
  if(rows.every(r=>r.excluded)){running=false;updateProgress();return message('status','모든 품목을 비교에서 제외했습니다. 원본 금액은 유지됩니다.','good')}
  let cfg=await request('/api/market/config');
