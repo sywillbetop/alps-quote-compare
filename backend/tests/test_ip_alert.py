@@ -17,6 +17,9 @@ class IpAlertTests(unittest.TestCase):
         self.assertIsNone(a.extract_ip(headers("8.8.8.8, 1.1.1.1","8.8.8.8")))
         self.assertIsNone(a.extract_ip(headers("8.8.8.8, bad","8.8.8.8")))
         self.assertIsNone(a.extract_ip([(b"x-forwarded-for",b"8.8.8.8")]))
+        with patch.dict(os.environ, {"IP_XFF_TRUST_MODE":"render-rightmost"}):
+            self.assertEqual(a.extract_ip([(b"x-forwarded-for",b"1.1.1.1,8.8.8.8")]),"8.8.8.8")
+            self.assertIsNone(a.extract_ip(headers("1.1.1.1,8.8.8.8","1.1.1.1")))
         self.assertIsNone(a.extract_ip(headers("127.0.0.1","127.0.0.1")))
         self.assertEqual(a.extract_ip(headers("2001:4860:4860::8888","2001:4860:4860::8888")), "2001:4860:4860::8888")
         self.assertIsNone(a.extract_ip(headers("8.8.8.8","8.8.8.8")+[(b"cf-connecting-ip",b"1.1.1.1")]))
