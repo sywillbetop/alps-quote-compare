@@ -56,8 +56,8 @@ def _schema():
 def _settings():
     password=os.getenv("QUOTE_STORAGE_PASSWORD","")
     secret=os.getenv("QUOTE_SESSION_SECRET","")
-    if len(password)<12 or len(secret)<32 or not os.getenv("DATABASE_URL"):
-        raise HTTPException(503,"견적 보관함 비밀번호가 서버에 설정되지 않았습니다.")
+    if re.fullmatch(r"[0-9]{4}",password) is None or len(secret)<32 or not os.getenv("DATABASE_URL"):
+        raise HTTPException(503,"견적 보관함의 숫자 4자리 비밀번호가 서버에 설정되지 않았습니다.")
     # Password changes also invalidate all existing sessions. The random secret
     # protects against offline guessing even if a signed session is captured.
     signing=hmac.digest(secret.encode(),password.encode(),"sha256")
