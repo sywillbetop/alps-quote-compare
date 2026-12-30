@@ -56,6 +56,11 @@ def _candidate(headers):
             return candidate, edge_ip, len(xff), len(items), len(cf)
         if any(candidate in net for net in _CF_NETWORKS):
             continue
+        # Render can append internal proxy hops. Skip non-public hops only
+        # when a separate, valid public CF client address can corroborate the
+        # eventual XFF value. An uncorroborated chain never gets this exception.
+        if not candidate.is_global and edge_ip is not None and edge_ip.is_global:
+            continue
         return candidate if candidate.is_global else None, edge_ip, len(xff), len(items), len(cf)
     return None, edge_ip, len(xff), len(items), len(cf)
 
@@ -85,8 +90,8 @@ def _diagnose(headers):
     # Salted per-process tag permits comparing test requests without storing
     # raw headers, IPs, or stable hashes in the platform logs.
     tag = hashlib.sha256(_DIAGNOSTIC_SALT+str(candidate).encode()).hexdigest()[:12] if candidate else "-"
-    logger.warning("IP ingress check fields=%s hops=%s cf=%s candidate=%s match=%s tag=%s",
-                   fields,hops,cf_count,bool(candidate),candidate==edge_ip and candidate is not None,tag)
+    logger.warning("IP ingress check fields=%s hops=%s cf=%s cf_public=%s candidate=%s match=%s tag=%s",
+                   fields,hops,cf_count,bool(edge_ip and edge_ip.is_global),bool(candidate),candidate==edge_ip and candidate is not None,tag)
 
 
 def _mail_config():
