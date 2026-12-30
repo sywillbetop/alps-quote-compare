@@ -99,6 +99,7 @@ def parse_excel(data, suffix):
                 product, spec = txt(cell(r,p)), txt(cell(r,s))
                 qty, unit = quantity(cell(r,q), cell(r,q+1))
                 price, amount = money(cell(r,u)), money(cell(r,a))
+                source = {"name": product, "spec": spec, "quantity": txt(cell(r,q)), "unit": txt(cell(r,q+1)), "unit_price": txt(cell(r,u)), "amount": txt(cell(r,a)), "note": txt(cell(r,n))}
                 note = txt(cell(r,n))
                 if "단위절삭" in compact(note):
                     if amount is not None: before = amount
@@ -111,12 +112,12 @@ def parse_excel(data, suffix):
                     break
                 # Continuation model number on the line below an item.
                 models = model_pattern.findall(product+" "+spec)
-                if last and models and qty is None and amount is None and price is None:
+                if last and models and qty is None and amount is None and price is None and not any(source[k] for k in ("quantity", "unit_price", "amount")):
                     last["model"] = models[0].upper()
                     continue
                 if not product and not spec and qty is None:
                     continue
-                if amount is None and price is None and qty is None:
+                if amount is None and price is None and qty is None and not any(source[k] for k in ("quantity", "unit_price", "amount")):
                     continue
                 if product:
                     previous=product
@@ -135,10 +136,10 @@ def parse_excel(data, suffix):
                 if price is not None and qty and amount is not None and abs(price*qty-amount)>max(1,qty/2):
                     issues.append("수량 × 단가와 공급가액 불일치")
                 if amount is None:
-                    issues.append("금액 미기재/재사용")
+                    issues.append("금액란: "+source["amount"] if source["amount"] else "금액 미기재")
                 if price is None:
                     issues.append("단가 확인 필요")
-                item = {"id":len(items)+1,"sheet":name,"row":ri+1,"name":product,"spec":spec,"model":model,"quantity":qty,"unit":unit,"unit_price":price,"price_origin":origin,"amount":amount,"note":" ".join(x for x in [details,note] if x),"category":classify(product,spec,details),"issues":issues}
+                item = {"id":len(items)+1,"sheet":name,"row":ri+1,"name":product,"spec":spec,"model":model,"quantity":qty,"unit":unit,"unit_price":price,"price_origin":origin,"amount":amount,"note":" ".join(x for x in [details,note] if x),"source":{**source, "details": details},"category":classify(product,spec,details),"issues":issues}
                 items.append(item);last=item
             break
     if not recognized:
