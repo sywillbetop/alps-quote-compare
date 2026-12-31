@@ -4,14 +4,27 @@
 const KEY='alps-candidate-choices-v1';
 const won=n=>Number(n).toLocaleString('ko-KR')+'원';
 function pastRange(quotes){
- const prices=(quotes||[]).map(q=>q.unit_price).filter(p=>Number.isFinite(p)&&p>0);
- return prices.length?{min:Math.min(...prices),max:Math.max(...prices),count:prices.length}:null;
+ const valid=(quotes||[]).filter(q=>Number.isFinite(q.unit_price)&&q.unit_price>0);
+ if(!valid.length)return null;
+ const prices=valid.map(q=>q.unit_price).sort((a,b)=>a-b);
+ const mid=Math.floor(prices.length/2);
+ const median=prices.length%2?prices[mid]:Math.round((prices[mid-1]+prices[mid])/2);
+ const count=new Set(valid.map(q=>JSON.stringify([q.title,q.created_at]))).size;
+ return {min:prices[0],median,max:prices[prices.length-1],count};
 }
 function pastText(range,ours,unit){
- let text='내가 작성한 견적 '+(range.min===range.max?won(range.min):won(range.min)+' ~ '+won(range.max))+' ('+range.count+'건)';
- // A lump sum differs in scope from job to job, so it gets no verdict.
- if(String(unit).trim()!=='식'&&Number.isFinite(ours))text+=' · 우리 단가는 '+(ours>range.max?'범위보다 높음':ours<range.min?'범위보다 낮음':'범위 안');
- return text;
+ let text='내가 작성한 견적 참고가 (시장가 아님) · 최소 '+won(range.min)+' · 중앙 '+won(range.median)+' · 최대 '+won(range.max);
+ if(range.count<2||String(unit).trim()==='식'||!Number.isFinite(ours))return text;
+ const diff=ours-range.median;
+ if(!diff)return text+' · 우리 단가는 중앙값과 같음';
+ return text+' · 우리 단가는 중앙값보다 '+(Math.abs(diff)/range.median*100).toFixed(1)+'% '+(diff>0?'높음':'낮음');
+}
+function pastBox(range,ours,unit){
+ const box=document.createElement('div'),badge=document.createElement('strong');
+ box.className='past-box no-print';
+ badge.textContent='과거 견적 '+range.count+'건 기준';
+ box.append(badge,pastText(range,ours,unit));
+ return box;
 }
 const clean=v=>String(v??'').replace(/\s+/g,'').toLowerCase();
 const choiceKey=r=>[r.category,r.brand,r.name,r.spec,r.unit].map(clean).join('|');
@@ -41,6 +54,6 @@ function cards(list,onPick){
  }
  return wrap;
 }
-const api={pastRange,pastText,saveChoice,loadChoice,clearChoice,choiceResult,cards};
+const api={pastRange,pastText,pastBox,saveChoice,loadChoice,clearChoice,choiceResult,cards};
 if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.QuoteExtras=api;
 })(typeof window!=='undefined'?window:globalThis);
