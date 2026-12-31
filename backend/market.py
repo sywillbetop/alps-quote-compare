@@ -79,7 +79,7 @@ def search(query, provider):
 from statistics import median
 from urllib.parse import urlparse
 
-_PRICE = re.compile(r"(?<![\d.,])(?:₩\s*(?P<won_sign>[\d,]+)|(?P<man>\d{1,4}(?:\.\d+)?)\s*만\s*원|(?P<won>[\d,]+)\s*원)(?![\d.,])")
+_PRICE = re.compile(r"(?<![\d.,])(?:₩\s*(?P<won_sign>\d[\d,]*)|(?P<man>\d{1,4}(?:\.\d+)?)\s*만\s*원|(?P<won>\d[\d,]*)\s*원)(?![\d.,])")
 _SIZE = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*(평|마력|HP|CMH|KW|웨이|way|방향|mm)", re.I)
 def normalized(s):
     return re.sub(r"[^가-힣a-z0-9.]","",str(s).lower().replace("천정","천장").replace("엘지","lg"))
