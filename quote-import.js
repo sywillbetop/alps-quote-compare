@@ -13,27 +13,45 @@ const isShared=name=>/(유연|플렉시블|플렉서블|후렉시블|호렉시�
 const takesMaker=name=>!isShared(name)&&(isUnit(name)||/분지관|분기관|리모컨|리모콘/.test(String(name??'')));
 // An equipment row whose maker is written nowhere: the user has to choose it.
 const needsMaker=r=>r.category==='제품'&&isUnit(r.name)&&!r.brand&&!brand([r.name,r.spec,r.model,r.note].join(' '));
-function category(name){return /공사|공임|철거|재설치|충전|시공|타공|설치비|설치공임|양중|운반/.test(name)?'시공':/실외기|실내기|냉난방기|에어컨|전열교환기|천[장정]형/.test(name)&&!/받침|호스|가이드/.test(name)?'제품':'자재';}
-function item(name,spec,qty,unit,price,amount,model=''){
+const modelCode=/\b[A-Z]{1,5}[0-9][A-Z0-9-]{5,}\b/i;
+function attachModel(rows,line){
+ const previous=rows.at(-1),code=trim(line).replace(/[()|]/g,' ').trim();
+ if(!previous||code.match(modelCode)?.[0]!==code)return;
+ previous.model=code.toUpperCase();
+ Object.assign(previous,classify(previous.name,previous.spec,previous.note,previous.unit,previous.model));
+}
+function classify(name,spec='',note='',unit='',model='',section=''){
+ const result=(category,category_reason)=>({category,category_reason,section});
+ if(/공사|공임|철거|재설치|이전시설|충전|시공|덕트시설|임대|대여|타공|해체|설치비|양중|운반|시설$/.test(flat(name+spec+note)))return result('시공','work');
+ if(/받침|호스|가이드|리모컨|리모콘|분지관|분기관|배관|커버|트레이|자재|디퓨|그릴|펌프|전선/.test(name))return result('자재','material');
+ if(isUnit(name)||/실외기|실내기|냉난방|냉방전용|전열교환기|중앙제어기|천[장정]형|스탠드|벽걸이|에어컨/.test(name)){
+  if(model||modelCode.test(name+' '+spec)||/\d+(?:\.\d+)?\s*(?:평형?|kW|마력|HP|CMH|RT)/i.test(name+' '+spec))return result('제품','rated');
+  if(/^(1식|일식|식)$/.test(flat(unit))||/이전|철거/.test(section))return result('','conflict');
+  return result('제품','equipment');
+ }
+ return result('자재','default');
+}
+function category(...args){return classify(...args).category}
+function item(name,spec,qty,unit,price,amount,model='',note=''){
  const issues=[];
  if(qty==null||qty<=0)issues.push('수량 확인');
  if(!unit)issues.push('단위 확인');
  if(price==null)issues.push('단가 확인');
  if(price!=null&&qty>0&&amount!=null&&Math.abs(qty*price-amount)>Math.max(1,qty/2))issues.push('수량×단가와 금액 불일치');
- return {name:trim(name),spec:trim(spec),quantity:qty,unit:trim(unit),unit_price:price,amount,model,category:category(name),note:'',issues};
+ return {name:trim(name),spec:trim(spec),quantity:qty,unit:trim(unit),unit_price:price,amount,model,note:trim(note),...classify(trim(name),trim(spec),trim(note),trim(unit),model),issues};
 }
 const summaryRow=/^(?:합계|총합계|소계|총액|견적금액|부가세|공급가액|할인|결제금액|총공사비|제외공사)/;
 function rowText(line){
  let s=trim(line).replace(/\s*\|\s*/g,' ').replace(/\s*([,])\s*/g,'$1');
  if(!s||summaryRow.test(flat(s)))return null;
  // Require an explicit unit and two money columns; do not assume a bare amount is a unit price.
- let m=s.match(/^(.+?)\s+(\d+(?:\.\d+)?)\s*(대|개|식|세트|SET|m|M|미터|롤|통|본|EA|PCS|㎡|평)\s+([₩\d,]+원?)\s+([₩\d,]+원?)(?:\s+.*)?$/i);
- if(!m){let a=s.match(/^(.+?)\s+(대|개|식|세트|SET|m|M|미터|롤|통|본|EA|PCS|㎡|평)\s+(\d+(?:\.\d+)?)\s+([₩\d,]+원?)\s+([₩\d,]+원?)(?:\s+.*)?$/i);if(a)m=[a[0],a[1],a[3],a[2],a[4],a[5]];}
+ let m=s.match(/^(.+?)\s+(\d+(?:\.\d+)?)\s*(대|개|식|세트|SET|m|M|미터|롤|통|본|EA|PCS|㎡|평)\s+([₩\d,]+원?)\s+([₩\d,]+원?)(?:\s+(.*))?$/i);
+ if(!m){let a=s.match(/^(.+?)\s+(대|개|식|세트|SET|m|M|미터|롤|통|본|EA|PCS|㎡|평)\s+(\d+(?:\.\d+)?)\s+([₩\d,]+원?)\s+([₩\d,]+원?)(?:\s+(.*))?$/i);if(a)m=[a[0],a[1],a[3],a[2],a[4],a[5],a[6]];}
  if(!m)return null;
  let name=m[1].replace(/^\d+[.)]?\s+/,'').trim();
- return item(name,'',numeric(m[2]),m[3],numeric(m[4]),numeric(m[5]));
+ return item(name,'',numeric(m[2]),m[3],numeric(m[4]),numeric(m[5]),"",m[6]);
 }
-const labels={name:/^(품명|품목|품목명|내역|공사명|작업내용)$/,spec:/^(규격|모델|규격\/모델)$/,qty:/^수량$/,unit:/^단위$/,price:/^(단가|견적단가|판매단가)$/,amount:/^(금액|공급가액|합계금액|공급금액)$/};
+const labels={note:/^비고$/,name:/^(품명|품목|품목명|내역|공사명|작업내용)$/,spec:/^(규격|모델|규격\/모델)$/,qty:/^수량$/,unit:/^단위$/,price:/^(단가|견적단가|판매단가)$/,amount:/^(금액|공급가액|합계금액|공급금액)$/};
 function parseWords(words){
  let w=(words||[]).filter(x=>trim(x.text)&&x.bbox&&Number.isFinite(x.bbox.x0)).map(x=>({...x,cx:(x.bbox.x0+x.bbox.x1)/2,cy:(x.bbox.y0+x.bbox.y1)/2,h:x.bbox.y1-x.bbox.y0})); 
  if(!w.length)return [];
@@ -52,10 +70,10 @@ function parseWords(words){
   if(!header)continue;
   let row={};for(const word of ws){let closest=header.reduce((a,b)=>Math.abs(a[1]-word.cx)<=Math.abs(b[1]-word.cx)?a:b);row[closest[0]]=(row[closest[0]]||'')+' '+word.text;}
   let name=trim(row.name),qty=numeric(row.qty),price=numeric(row.price),amount=numeric(row.amount),unit=trim(row.unit);
+  if(qty==null&&price==null&&amount==null){attachModel(result,ws.map(w=>w.text).join(' '));continue}
   if(!name||summaryRow.test(flat(name)))continue;
-  if(qty==null&&price==null&&amount==null)continue;
   if(!unit){let m=trim(row.qty).match(/^(\d+(?:\.\d+)?)\s*(대|개|식|m|M|EA|세트)$/);if(m){qty=numeric(m[1]);unit=m[2]}}
-  result.push(item(name,row.spec,qty,unit,price,amount));
+  result.push(item(name,row.spec,qty,unit,price,amount,"",row.note));
  }
  return result;
 }
@@ -65,15 +83,15 @@ function parseText(text){
   if(line.includes('|')){
    let cells=line.split('|').map(trim),cols={};cells.forEach((c,i)=>{for(const [k,re] of Object.entries(labels))if(re.test(flat(c)))cols[k]=i;});
    if(cols.name!=null&&cols.qty!=null&&cols.price!=null){header={cols,n:cells.length};continue;}
-   if(header&&cells.length===header.n){let c=header.cols,name=cells[c.name],q=numeric(cells[c.qty]),price=numeric(cells[c.price]),amount=numeric(cells[c.amount]);if(name&&!summaryRow.test(flat(name))&&(q!=null||price!=null||amount!=null)){result.push(item(name,cells[c.spec],q,cells[c.unit],price,amount));continue;}}
+   if(header&&cells.length===header.n){let c=header.cols,name=cells[c.name],q=numeric(cells[c.qty]),price=numeric(cells[c.price]),amount=numeric(cells[c.amount]);if(name&&!summaryRow.test(flat(name))&&(q!=null||price!=null||amount!=null)){result.push(item(name,cells[c.spec],q,cells[c.unit],price,amount,"",cells[c.note]));continue;}}
   }
-  let r=rowText(line);if(r)result.push(r);
+  let r=rowText(line);if(r)result.push(r);else attachModel(result,line);
  }
  return {text,items:result.slice(0,400).map((r,i)=>({...r,id:i+1})),summary:{vat:'unknown',final_total:null},warnings:['문서에서 추출한 품목을 원본과 대조하세요.']};
 }
 function parseOCR(data){
  let text=trim(data.text), rows=parseWords(data.words);
- if(!rows.length)rows=text.split(/\r?\n/).map(rowText).filter(Boolean);
+ if(!rows.length)rows=parseText(text).items;
  return {text,items:rows.slice(0,400).map((r,i)=>({...r,id:i+1})),summary:{vat:'unknown',final_total:null},warnings:['사진의 글자·단가·수량은 원본과 대조해 주세요.']};
 }
 function unique(values){return [...new Set(values.filter(x=>x!=null&&x!==''))]}
@@ -178,7 +196,7 @@ async function readFile(file,base,progress=()=>{}){
  if(!d.items?.length){const parsed=parseText(d.text);d.items=parsed.items;d.warnings=[...(d.warnings||[]),...parsed.warnings];}
  return d;
 }
-const api={brand,takesMaker,isShared,needsMaker,parseOCR,parseText,extractSite,recognizeImage,readFile,category,numeric,item,rowText,IMAGE_EXT,ACCEPT};
+const api={brand,takesMaker,isShared,needsMaker,parseOCR,parseText,extractSite,recognizeImage,readFile,classify,category,numeric,item,rowText,IMAGE_EXT,ACCEPT};
 if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.QuoteImport=api;
 })(typeof window!=='undefined'?window:globalThis);
 

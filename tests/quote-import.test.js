@@ -16,3 +16,15 @@ const B=require('../quote-builder');assert.equal(B.comparison(100,{reference:80,
 assert.equal(Q.takesMaker('유선리모컨'),true);
 for(const hose of ['실내기유연호스','플렉시블 호스','후렉시블호스']){assert.equal(Q.takesMaker(hose),false,hose);assert.equal(Q.isShared(hose),true,hose)}
 assert.equal(Q.isShared('후렉시블배관공사'),false);
+
+for(const {name,spec,note,unit,model,section,category} of require('./fixtures/classify_cases.json')){
+ const result=Q.classify(name,spec,note,unit,model,section);
+ assert.equal(result.category,category,name+' '+spec);
+ assert.ok(result.category_reason);
+ assert.equal(result.section,section||'');
+}
+assert.equal(Q.parseText('품명|규격|수량|단위|단가|금액|비고\n실내기||1|식|100|100|해체').items[0].category,'시공');
+
+const continued=Q.parseText('실외기 1식 100 100\n(ZZ123ABC)').items[0];
+assert.equal(continued.model,'ZZ123ABC');
+assert.equal(continued.category,'제품');

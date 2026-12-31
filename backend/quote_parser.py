@@ -43,13 +43,27 @@ def sheets(data, suffix):
             if ws.visibility == 0:
                 yield ws.name, [ws.row_values(i) for i in range(ws.nrows)]
 
-def classify(name, spec, note):
-    s = compact(name + " " + spec + " " + note)
-    if re.search(r"공사|공임|철거|재설치|이전시설|충전|시공|덕트시설|임대|대여|타공|시설$", s):
-        return "시공"
-    if is_unit(name) or re.search(r"실외기|실내기|냉난방|냉방전용|전열교환기|중앙제어기", name) and not re.search(r"받침|호스|가이드", name):
-        return "제품"
-    return "자재"
+MODEL = re.compile(r"\b[A-Z]{1,5}[0-9][A-Z0-9-]{5,}\b", re.I)
+
+
+def classification(name, spec="", note="", unit="", model="", section=""):
+    if re.search(r"공사|공임|철거|재설치|이전시설|충전|시공|덕트시설|임대|대여|타공|해체|설치비|양중|운반|시설$", compact(name + spec + note)):
+        return "시공", "work"
+    if re.search(r"받침|호스|가이드|리모컨|리모콘|분지관|분기관|배관|커버|트레이|자재|디퓨|그릴|펌프|전선", name):
+        return "자재", "material"
+    if is_unit(name) or re.search(r"실외기|실내기|냉난방|냉방전용|전열교환기|중앙제어기|천[장정]형|스탠드|벽걸이|에어컨", name):
+        description = name + " " + spec
+        if model or MODEL.search(description) or re.search(r"\d+(?:\.\d+)?\s*(?:평형?|kW|마력|HP|CMH|RT)", description, re.I):
+            return "제품", "rated"
+        if compact(unit) in ("식", "1식", "일식") or re.search("이전|철거", section):
+            return "", "conflict"
+        return "제품", "equipment"
+    return "자재", "default"
+
+
+def classify(*args, **kwargs):
+    return classification(*args, **kwargs)[0]
+
 
 # Makers are written in several places: the note column, the model number, a
 # product line name, or only the summary sheet ("삼성 ... 제품대").
@@ -83,7 +97,6 @@ def parse_excel(data, suffix):
     warnings = []
     items = []
     recognized = False
-    model_pattern = re.compile(r"\b[A-Z]{1,5}[0-9][A-Z0-9-]{5,}\b", re.I)
     for name, rows in visible:
         def cell(row, col):
             return row[col] if col < len(row) else None
@@ -125,10 +138,17 @@ def parse_excel(data, suffix):
                     continue
                 u, a, n, start = sub.index("단가"), sub.index("공급가액"), labels.index("비고") if "비고" in labels else sub.index("공급가액")+1, idx+2
             recognized = True
-            previous = ""
+            section = previous = ""
             last = None
             for ri in range(start, len(rows)):
                 r = rows[ri]
+                if {"품명", "규격", "수량"}.issubset(map(compact, r)):
+                    break
+                left = txt(cell(r,p-1)) if p else ""
+                numbered = bool(re.fullmatch(r"[+-]?\d+(?:\.\d+)?", left))
+                if left and not numbered and not (left.startswith("(") and all(
+                        not txt(v) for j, v in enumerate(r) if j != p-1)):
+                    section = left
                 product, spec = txt(cell(r,p)), txt(cell(r,s))
                 qty, unit = quantity(cell(r,q), cell(r,q+1))
                 price, amount = money(cell(r,u)), money(cell(r,a))
@@ -144,9 +164,16 @@ def parse_excel(data, suffix):
                     if amount is not None: before = amount
                     break
                 # Continuation model number on the line below an item.
-                models = model_pattern.findall(product+" "+spec)
+                models = MODEL.findall(product+" "+spec)
                 if last and models and qty is None and amount is None and price is None and not any(source[k] for k in ("quantity", "unit_price", "amount")):
                     last["model"] = models[0].upper()
+                    continue
+                # A numeric row number does not count as another label.
+                if (product and not product.startswith("(") and not models
+                        and not re.fullmatch(r"[+-]?\d+(?:\.\d+)?", product)
+                        and not any(txt(v) for j, v in enumerate(r) if j not in (p-1, p))
+                        and (not left or numbered)):
+                    section = product
                     continue
                 if not product and not spec and qty is None:
                     continue
@@ -174,9 +201,11 @@ def parse_excel(data, suffix):
                     issues.append("단가 확인 필요")
                 reuse=amount is None and price is None and any(compact(source[k])=="재사용" for k in ("amount","spec","note"))
                 state="reuse" if reuse else "mismatch" if any("불일치" in issue for issue in issues) else "amount_only" if amount is not None and (price is None or qty is None or not unit) else "blank" if amount is None else "complete"
-                item = {"id":len(items)+1,"sheet":name,"row":ri+1,"name":product,"spec":spec,"model":model,"quantity":qty,"unit":unit,"unit_price":price,"price_origin":origin,"amount":amount,"amount_state":state,"note":" ".join(x for x in [details,note] if x),"source":{**source, "details": details},"category":classify(product,spec,details),"issues":issues}
+                item = {"id":len(items)+1,"sheet":name,"row":ri+1,"name":product,"spec":spec,"model":model,"quantity":qty,"unit":unit,"unit_price":price,"price_origin":origin,"amount":amount,"amount_state":state,"note":" ".join(x for x in [details,note] if x),"source":{**source, "details": details},"section":section,"issues":issues}
                 items.append(item);last=item
-            break
+    for item in items:
+        item["category"], item["category_reason"] = classification(
+            item["name"], item["spec"], item["note"], item["unit"], item["model"], item["section"])
     assign_brands(items, visible)
     if not recognized:
         warnings.append("지원하는 품목 헤더를 찾지 못했습니다. 원문으로 확인하세요.")
