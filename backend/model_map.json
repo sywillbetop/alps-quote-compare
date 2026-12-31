@@ -1,0 +1,9 @@
+{
+  "AC110CS4DBC1SY": {
+    "indoor": "AC110CN4DBC1",
+    "outdoor": "AC110CXADBC1",
+    "mode": "cooling",
+    "source": "owner confirmed 2026-12-31",
+    "mode_evidence": "삼성 제품 페이지 제목 AC110CN4DBC1 냉방전용"
+  }
+}

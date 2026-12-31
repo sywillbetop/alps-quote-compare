@@ -1,4 +1,7 @@
 """Market search returns evidence, never a fabricated or unverified market price."""
+import json
+from pathlib import Path
+import model_code
 import os
 import re
 import time
@@ -161,6 +164,52 @@ def make_query(item):
         parts = [brand, re.sub(r"[()]"," ",name), code or "", spec]
     return " ".join(str(p).strip() for p in parts if p and str(p).strip())[:150]
 
+_MODEL_MAP = json.loads(Path(__file__).with_name("model_map.json").read_text(encoding="utf8"))
+_SETS = {model_code.strip_suffix(code): entry for code, entry in _MODEL_MAP.items()}
+_TOKENS = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{4,}")
+
+
+def mapped_set(code):
+    return _SETS.get(model_code.strip_suffix(code.strip().upper()))
+
+
+def mode_conflict(item, entry):
+    words = normalized(item["name"] + item.get("spec", ""))
+    return entry and entry.get("mode") == "cooling" and "냉난방" in words
+
+
+def listing_models(full):
+    for token in re.findall(r"(?<![A-Z0-9])(?:AC|AM)[A-Z0-9]+", full.upper()):
+        parsed = model_code.parse(token)
+        if parsed:
+            yield parsed
+
+
+def quote_series(item):
+    parsed = model_code.parse(item.get("model"))
+    return item.get("quote_series") or (parsed and parsed["series"])
+
+
+def listing_conflict(item, full):
+    series = quote_series(item)
+    multi = not series and "멀티" in item["name"]
+    for parsed in listing_models(full):
+        if multi and parsed["series"] == "AC":
+            return "멀티 견적과 다른 AC 단품 세트"
+        if series and parsed["series"] != series:
+            return "견적과 다른 삼성 모델 계열(AC/AM)"
+        if mode_conflict(item, mapped_set(parsed["base"])):
+            return "냉방전용 세트와 냉난방 견적 불일치"
+
+
+def matches_model(item, title):
+    def key(code):
+        if item.get("match_level") == "suffix":
+            code = model_code.strip_suffix(code.strip().upper())
+        return normalized(code)
+    return key(item["model"]) in map(key, _TOKENS.findall(title))
+
+
 def compare_record(item, record, diagnostics=None):
     """Return a price only when one explicit price and matching context are visible.
     A single source still remains an indicative quote, not a verified market price."""
@@ -177,9 +226,11 @@ def compare_record(item, record, diagnostics=None):
     category=item["category"]
     nt=canonical(normalized(full))
     if not full.strip() or not url_ok(record.get("url")): return rejected("출처 또는 설명 없음")
+    conflict = listing_conflict(item, full)
+    if conflict: return rejected(conflict)
     # Brand and exact model, where present, must match; otherwise do not assume equivalence.
     if brand and not model and brand not in nt and not (makers_in(item.get("brand","")) & makers_in(full)): return rejected("제조사 확인 불가")
-    if model and not any(normalized(token)==model for token in re.findall(r"[A-Za-z0-9][A-Za-z0-9-]{4,}",title)): return rejected("동일 모델 확인 불가")
+    if model and not matches_model(item, title): return rejected("동일 모델 확인 불가")
     sizes=_SIZE.findall(item["name"]+" "+item.get("spec",""))
     required, found = sizes_in(item["name"]+" "+item.get("spec","")), sizes_in(full)
     if not model and category == "제품":
@@ -270,6 +321,7 @@ def candidates(item, records):
         full = title+" "+str(record.get("snippet",""))
         text, head = canonical(normalized(full)), canonical(normalized(title))
         if not url_ok(url) or url in seen or re.search(_NOT_FOR_SALE, text) or re.search(r"\d\s*년\s*/", full): continue
+        if listing_conflict(item, full): continue
         makers = makers_in(full)
         if wanted and not wanted & makers: continue
         if part:
@@ -292,6 +344,8 @@ def candidates(item, records):
     return sorted(found, key=lambda c: not c["size_match"])[:5]
 
 def estimate(item, payload):
+    unknown_series = not quote_series(item) and "멀티" not in item["name"]
+    accepted_series = set()
     accepted=[]
     seen=set()
     leads=[]
@@ -317,6 +371,10 @@ def estimate(item, payload):
             leads.append(lead)
             continue
         leads.append(lead)
+        # Check before merchant deduplication so ordering cannot hide a mixed series.
+        if unknown_series:
+            full = str(record.get("title", "")) + " " + str(record.get("snippet", ""))
+            accepted_series.update(code["series"] for code in listing_models(full))
         # At most one observation per independent domain.
         domain=(str(record.get("merchant","")).strip().lower() or urlparse(candidate["url"]).netloc.lower().removeprefix("www."))
         if (domain,candidate["alternate_kw"]) in seen: continue
@@ -329,6 +387,10 @@ def estimate(item, payload):
     result={"status":"insufficient","query":payload.get("query",""),"searched_at":payload.get("searched_at"),"evidence":accepted,"leads":leads,"reference":None,"min":None,"max":None,"count":len(vals),"reason":"같은 품목·규격·단위의 가격 근거를 찾지 못했습니다."}
     result["candidates"]=candidates(item,payload.get("results",[]))
     result["diagnostics"]=[{"reason":k,"count":v} for k,v in sorted(reasons.items(),key=lambda x:-x[1])]
+    if len(accepted_series) > 1:
+        result.update(status="inconsistent", mixed_series=True,
+                      reason="삼성 AC와 AM 상품이 섞여 있어 대표 가격을 산정할 수 없습니다.")
+        return result
     if not vals:
         result["reason"]=("검색 결과 "+str(len(leads))+"건 중 "+", ".join(f"{k} {v}건" for k,v in sorted(reasons.items(),key=lambda x:-x[1])[:3])+"으로 비교 단가를 정하지 않았습니다.") if reasons else "검색 결과가 없거나 유효한 판매처 주소가 없습니다."
         return result

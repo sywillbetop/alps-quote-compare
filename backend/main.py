@@ -9,6 +9,8 @@ from document_import import read_other
 from quote_export import ExportRequest, render_workbook
 from fastapi.responses import StreamingResponse
 from synonyms import canonical, is_unit
+from model_code import strip_suffix, parse as parse_model
+from market import mapped_set, mode_conflict, quote_series
 from market import configured, search, make_query, estimate, benchmark
 from usage_store import snapshot, storage_mode, UsageStorageError, UsageLimitError
 from ip_alert import AccessAuditMiddleware
@@ -239,21 +241,46 @@ def compare_market(item: CompareItem):
     search_observations = []
     query = make_query(data)
     path = "search"
-    if fallback and not fallback["historic"] and data["category"] == "시공":
-        result = fallback
-        path = "fixed"
-    else:
+    attempts = 0
+    exact_payloads = {}
+    model = data.get("model", "").strip()
+    entry = mapped_set(model)
+    last_level = "keyword" if not model else "exact"
+
+    def lookup(row, level):
+        nonlocal attempts, last_level
+        row = dict(row, match_level=level)
+        stage_query = make_query(row)
+        best = None
         for provider in ordered:
+            q = stage_query + " 가격" if provider == "tavily" and data["category"] != "시공" else stage_query
+            last_level = level
             try:
-                q = query + " 가격" if provider == "tavily" and data["category"] != "시공" else query
-                payload = search(q, provider)
-                candidate = estimate(data, payload)
+                if level == "suffix" and stage_query == query:
+                    # A bare model needs only a second pass over the same listings.
+                    if provider not in exact_payloads:
+                        continue
+                    payload = exact_payloads[provider]
+                else:
+                    if attempts >= 6:
+                        break
+                    attempts += 1
+                    payload = search(q, provider)
+                    if level == "exact":
+                        exact_payloads[provider] = payload
+                candidate = estimate(row, payload)
+                candidate["match_level"] = level
                 log_filter(provider, payload, candidate)
-                search_observations.append(candidate)
-                found = candidate["status"] == "reference"
-                if result is None or found and (not candidate.get("notice") or result["status"] != "reference"): result = candidate
-                # A match on the alternate capacity: the next source may have the default one.
-                if found and not candidate.get("notice"): break
+                if level != "components":
+                    search_observations.append(candidate)
+                if candidate["status"] == "reference":
+                    # Keep looking for the preferred capacity within this stage.
+                    if not candidate.get("notice"):
+                        return candidate
+                    if not best or best["status"] != "reference":
+                        best = candidate
+                elif best is None or (candidate.get("mixed_series") and best["status"] != "reference"):
+                    best = candidate
             except UsageStorageError:
                 log_skipped(provider, "storage")
                 provider_failures.append("storage")
@@ -264,7 +291,45 @@ def compare_market(item: CompareItem):
                 log_skipped(provider, "error")
                 provider_failures.append("provider")
                 provider_details.append(provider_error(provider, exc))
-        if (not result or result["status"] != "reference") and fallback:
+        return best
+
+    def components():
+        parts = []
+        for key, name in (("indoor", "실내기"), ("outdoor", "실외기")):
+            part = lookup(dict(data, name=name, model=entry[key]), "components")
+            if not part or part["status"] != "reference":
+                return None
+            parts.append(part)
+        evidence = [source for part in parts for source in part["evidence"]]
+        return {"status": "reference", "match_level": "components", "query": query,
+                "reference": sum(p["reference"] for p in parts),
+                "min": sum(p["min"] for p in parts), "max": sum(p["max"] for p in parts),
+                "count": len(evidence), "evidence": evidence, "leads": [],
+                "reason": "실내기와 실외기 대표 가격의 합계입니다. 설치·배송 조건은 확인되지 않았습니다."}
+
+    def retail():
+        if model and not mode_conflict(data, entry):
+            exact = lookup(data, "exact")
+            if exact and exact["status"] == "reference":
+                return exact
+            base = strip_suffix(model.upper())
+            if base != model.upper() or parse_model(model):
+                suffix = lookup(dict(data, model=base), "suffix")
+                if suffix and suffix["status"] == "reference":
+                    return suffix
+            if entry:
+                total = components()
+                if total:
+                    return total
+        keyword = lookup(dict(data, model="", quote_series=quote_series(data)), "keyword")
+        return keyword or (search_observations[0] if search_observations else None)
+
+    if fallback and not fallback["historic"] and data["category"] == "시공":
+        result = fallback
+        path = "fixed"
+    else:
+        result = retail()
+        if fallback and (not result or (result["status"] != "reference" and not result.get("mixed_series"))):
             result = fallback
     if not result or result["status"] != "reference" and not fallback:
         if procurement and not result:
@@ -272,7 +337,7 @@ def compare_market(item: CompareItem):
         elif not result:
             status = "error" if "storage" in provider_failures else "limited" if "limit" in provider_failures else "error" if provider_failures else "insufficient"
             reason = "API 사용량 DB 연결 실패" if "storage" in provider_failures else "API 호출 한도 도달" if "limit" in provider_failures else " / ".join(provider_details) if provider_details else "연결된 검색 제공자가 없습니다."
-            result = {"status":status,"reference":None,"min":None,"max":None,"count":0,"evidence":[],"leads":[],"query":query,"reason":reason}
+            result = {"status":status,"match_level":last_level,"reference":None,"min":None,"max":None,"count":0,"evidence":[],"leads":[],"query":query,"reason":reason}
     # Preserve rejected search leads even when a fallback benchmark is shown.
     # They are never inserted into the price median or marked as matching.
     if search_observations:

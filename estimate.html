@@ -43,7 +43,7 @@
 </section>
 </main>
 <dialog id="detail"><div class="row between"><h2>시장가격 근거</h2><button id="closeDetail" class="secondary">닫기</button></div><div id="detailBody"></div></dialog>
-<script src="quote-builder.js?v=20261231-1"></script><script src="quote-import.js?v=4"></script><script src="quote-vault.js?v=4"></script><script src="quote-extras.js?v=2"></script><script>
+<script src="quote-builder.js?v=20261231-2"></script><script src="quote-import.js?v=4"></script><script src="quote-vault.js?v=4"></script><script src="quote-extras.js?v=2"></script><script>
 const $=id=>document.getElementById(id),fmt=x=>x==null?'—':Number(x).toLocaleString('ko-KR')+'원';
 const scopes=[['installIndoor','실내기 설치','included'],['installOutdoor','실외기 설치','included'],['pipe','냉매배관 및 보온','included'],['drain','드레인 배관','included'],['power','실내기 전원·통신','included'],['mainPower','메인 전원 인입','unknown'],['stand','실외기 받침대','unknown'],['branch','시스템 분지관','unknown'],['vacuum','진공·충전·시운전','included'],['remote','리모컨','unknown'],['ceiling','천장 철거·복구','unknown'],['lift','운반·양중','unknown'],['remove','기존 장비 철거','excluded']];
 let floors=[],items=[],scope={},meta={},running=false,lookupGeneration=0,fieldId=0,importedItems=[],importing=false,importSummary={},importMessages=[];

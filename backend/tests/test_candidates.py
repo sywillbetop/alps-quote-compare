@@ -18,9 +18,10 @@ class CandidateTest(unittest.TestCase):
         return [c["title"] for c in candidates(target, [record(t) for t in titles])]
 
     def test_card_has_brand_model_price_and_link(self):
-        card = candidates(self.unit, [record("삼성 천장형 에어컨 4way 30평 AC110CS4DBC1SY", "900,000원")])[0]
-        self.assertEqual((card["brand"], card["model"], card["price"]), ("삼성", "AC110CS4DBC1SY", 900000))
+        card = candidates(self.unit, [record("삼성 천장형 에어컨 4way 30평 AM170BN4DBH1", "900,000원")])[0]
+        self.assertEqual((card["brand"], card["model"], card["price"]), ("삼성", "AM170BN4DBH1", 900000))
         self.assertTrue(card["url"].startswith("https://"))
+        self.assertEqual(self.titles(self.unit, "삼성 천장형 에어컨 4way 30평 AC110CS4DBC1SY"), [])
 
     def test_rental_used_and_other_goods_are_left_out(self):
         self.assertEqual(self.titles(self.unit,

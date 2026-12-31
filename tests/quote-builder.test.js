@@ -16,3 +16,15 @@ assert.equal(comparison(120,{...singleSource,status:'manual'}).pct,20);
 assert.equal(comparison(80,{reference:100,status:'benchmark',same_unit:true}).delta,-20);
 assert.equal(comparison(120,{reference:100,status:'benchmark',same_unit:false}).label,'단위 다름');
 console.log('Quote builder tests passed');
+
+for(const match_level of ['keyword','components']){
+ const result={...singleSource,match_level,count:2};
+ assert.deepEqual(comparison(120,result),{label:'참고 가격',className:'neutral'});
+ assert.equal(comparison(120,{...result,count:1}).label,'참고 가격 (출처 1곳)');
+ assert.equal(comparison(120,{...result,status:'manual'}).pct,20);
+ assert.equal(comparison(120,{...result,kind:'procurement'}).pct,20);
+ assert.equal(comparison(120,{...result,status:'benchmark',same_unit:true}).pct,20);
+ assert.equal(comparison(120,{...result,fixed:true}).label,'고정 참고가');
+}
+for(const match_level of ['exact','suffix'])
+ assert.equal(comparison(120,{...singleSource,match_level,count:2}).pct,20);
